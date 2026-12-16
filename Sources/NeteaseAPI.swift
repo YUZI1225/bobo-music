@@ -86,6 +86,17 @@ final class NeteaseAPI {
         return ["params": params, "encSecKey": encSecKey]
     }
 
+    // MARK: - MD5
+
+    private func md5Hex(_ s: String) -> String {
+        let data = Data(s.utf8)
+        var digest = [UInt8](repeating: 0, count: Int(CC_MD5_DIGEST_LENGTH))
+        _ = data.withUnsafeBytes {
+            CC_MD5($0.baseAddress, CC_LONG(data.count), &digest)
+        }
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
     // MARK: - HTTP
 
     private func csrfToken() -> String {
@@ -135,6 +146,24 @@ final class NeteaseAPI {
         ])
         guard (res["code"] as? Int) == 200 else {
             throw APIError.failed(res["message"] as? String ?? "登录失败")
+        }
+        let profile = res["profile"] as? [String: Any]
+        let uid = profile?["userId"] as? Int ?? 0
+        let name = profile?["nickname"] as? String ?? "用户"
+        UserDefaults.standard.set(uid, forKey: "netease_uid")
+        UserDefaults.standard.set(name, forKey: "netease_name")
+        return (uid, name)
+    }
+
+    func loginWithEmail(email: String, password: String) async throws -> (uid: Int, name: String) {
+        let res = try await post(path: "/login", body: [
+            "username": email,
+            "password": md5Hex(password),
+            "rememberLogin": true
+        ])
+        guard (res["code"] as? Int) == 200 else {
+            let msg = res["message"] as? String ?? res["msg"] as? String ?? "登录失败"
+            throw APIError.failed(msg)
         }
         let profile = res["profile"] as? [String: Any]
         let uid = profile?["userId"] as? Int ?? 0
