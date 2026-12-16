@@ -1,5 +1,7 @@
 import Foundation
 import CommonCrypto
+import CoreImage
+import UIKit
 
 enum APIError: Error, LocalizedError {
     case failed(String)
@@ -129,20 +131,33 @@ final class NeteaseAPI {
         return key
     }
 
-    /// Step 2: 生成二维码图片（返回 PNG Data）
-    func fetchQRImage(key: String) async throws -> Data {
-        let res = try await post(path: "/login/qr/create",
-                                 body: ["key": key, "qrimg": true])
+    /// Step 2: 本地用 CIFilter 生成二维码图片（返回 PNG Data）
+    /// 不依赖 API 返回的 base64，避免解码失败导致白图
+    func fetchQRImage(key: String) throws -> Data {
+        let qrString = "https://music.163.com/login?codekey=\(key)"
         guard
-            let data  = res["data"] as? [String: Any],
-            let qrimg = data["qrimg"] as? String
-        else { throw APIError.failed("无法获取二维码图片") }
-        // "data:image/png;base64,..."
-        let base64 = qrimg.components(separatedBy: ",").last ?? ""
-        guard let imgData = Data(base64Encoded: base64, options: .ignoreUnknownCharacters) else {
-            throw APIError.failed("二维码图片解码失败")
+            let filter = CIFilter(name: "CIQRCodeGenerator"),
+            let inputData = qrString.data(using: .utf8)
+        else { throw APIError.failed("设备不支持二维码生成") }
+
+        filter.setValue(inputData, forKey: "inputMessage")
+        filter.setValue("M",       forKey: "inputCorrectionLevel")
+
+        guard let ciImage = filter.outputImage else {
+            throw APIError.failed("二维码生成失败")
         }
-        return imgData
+
+        // 放大 12 倍保证清晰度（原始 QR 通常只有 ~33×33 pt）
+        let scaled = ciImage.transformed(by: CGAffineTransform(scaleX: 12, y: 12))
+        let context = CIContext(options: [.useSoftwareRenderer: false])
+
+        guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else {
+            throw APIError.failed("二维码渲染失败")
+        }
+        guard let pngData = UIImage(cgImage: cgImage).pngData() else {
+            throw APIError.failed("二维码编码失败")
+        }
+        return pngData
     }
 
     /// Step 3: 轮询扫码状态
