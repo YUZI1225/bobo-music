@@ -145,7 +145,8 @@ struct LoginView: View {
         qrImageData = nil
         do {
             let key = try await NeteaseAPI.shared.fetchQRKey()
-            let imgData = try await NeteaseAPI.shared.fetchQRImage(key: key)
+            // 本地生成二维码，不依赖网络，不会返回空数据
+            let imgData = try NeteaseAPI.shared.fetchQRImage(key: key)
             qrImageData = imgData
             status = .waiting
 
