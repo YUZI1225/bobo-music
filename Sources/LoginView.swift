@@ -1,26 +1,27 @@
 import SwiftUI
 
+private enum QRStatus {
+    case loading
+    case waiting
+    case scanned
+    case expired
+    case success
+    case error(String)
+}
+
 struct LoginView: View {
     @EnvironmentObject var store: AppStore
     @Environment(\.dismiss) private var dismiss
 
-    @State private var loginMode = 1  // 0 = 手机, 1 = 邮箱
-    // 手机登录状态
-    @State private var phone = ""
-    @State private var captcha = ""
-    @State private var smsStep = 0
-    // 邮箱登录状态
-    @State private var email = ""
-    @State private var password = ""
-
-    @State private var isLoading = false
-    @State private var errorMessage = ""
+    @State private var qrImageData: Data? = nil
+    @State private var status: QRStatus = .loading
+    @State private var refreshID = UUID()
 
     var body: some View {
         ZStack {
             Color(red: 0.08, green: 0.06, blue: 0.1).ignoresSafeArea()
 
-            VStack(spacing: 24) {
+            VStack(spacing: 28) {
                 HStack {
                     Spacer()
                     Button("取消") { dismiss() }
@@ -47,160 +48,132 @@ struct LoginView: View {
                     .font(.system(size: 22, weight: .bold))
                     .foregroundColor(.white)
 
-                Picker("", selection: $loginMode) {
-                    Text("手机验证码").tag(0)
-                    Text("邮箱密码").tag(1)
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 32)
-                .onChange(of: loginMode) { _ in
-                    errorMessage = ""
-                    smsStep = 0
-                }
+                // QR 码区域
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16)
+                        .fill(.white)
+                        .frame(width: 200, height: 200)
 
-                VStack(spacing: 16) {
-                    if loginMode == 0 {
-                        // 手机验证码
-                        if smsStep == 0 {
-                            HStack {
-                                Text("+86")
-                                    .foregroundColor(.white.opacity(0.7))
-                                    .font(.system(size: 16))
-                                Rectangle().fill(.white.opacity(0.2)).frame(width: 1, height: 20)
-                                TextField("手机号", text: $phone)
-                                    .keyboardType(.phonePad)
-                                    .foregroundColor(.white)
-                                    .font(.system(size: 16))
-                                    .tint(.white)
-                            }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 14)
-                            .background(Color.white.opacity(0.1))
-                            .cornerRadius(12)
-                        } else {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("验证码已发送至 +86 \(phone)")
-                                    .font(.system(size: 13))
-                                    .foregroundColor(.white.opacity(0.6))
-                                TextField("请输入验证码", text: $captcha)
-                                    .keyboardType(.numberPad)
-                                    .foregroundColor(.white)
-                                    .font(.system(size: 16))
-                                    .tint(.white)
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 14)
-                                    .background(Color.white.opacity(0.1))
-                                    .cornerRadius(12)
-                            }
-                        }
-                    } else {
-                        // 邮箱密码
-                        TextField("网易云注册邮箱", text: $email)
-                            .keyboardType(.emailAddress)
-                            .autocapitalization(.none)
-                            .disableAutocorrection(true)
-                            .foregroundColor(.white)
-                            .font(.system(size: 16))
-                            .tint(.white)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 14)
-                            .background(Color.white.opacity(0.1))
-                            .cornerRadius(12)
-
-                        SecureField("密码", text: $password)
-                            .foregroundColor(.white)
-                            .font(.system(size: 16))
-                            .tint(.white)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 14)
-                            .background(Color.white.opacity(0.1))
-                            .cornerRadius(12)
+                    if let data = qrImageData, let img = UIImage(data: data) {
+                        Image(uiImage: img)
+                            .resizable()
+                            .interpolation(.none)
+                            .frame(width: 180, height: 180)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
                     }
 
-                    if !errorMessage.isEmpty {
-                        Text(errorMessage)
-                            .font(.system(size: 13))
-                            .foregroundColor(.red.opacity(0.9))
-                            .multilineTextAlignment(.center)
+                    if case .loading = status {
+                        ProgressView()
+                            .tint(.gray)
+                            .scaleEffect(1.5)
                     }
 
-                    Button {
-                        Task { await handleAction() }
-                    } label: {
+                    if case .scanned = status {
                         ZStack {
-                            if isLoading {
-                                ProgressView().tint(.white)
-                            } else {
-                                Text(buttonTitle)
-                                    .font(.system(size: 16, weight: .semibold))
+                            RoundedRectangle(cornerRadius: 16)
+                                .fill(.black.opacity(0.55))
+                                .frame(width: 200, height: 200)
+                            VStack(spacing: 8) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 40))
+                                    .foregroundColor(.green)
+                                Text("已扫码\n请在 App 内确认")
+                                    .font(.system(size: 13))
                                     .foregroundColor(.white)
+                                    .multilineTextAlignment(.center)
                             }
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 15)
-                        .background(
-                            LinearGradient(
-                                colors: [Color(red: 0.85, green: 0.12, blue: 0.12),
-                                         Color(red: 0.6, green: 0.05, blue: 0.05)],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .cornerRadius(12)
                     }
-                    .disabled(isLoading || !canProceed)
+
+                    if case .expired = status {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 16)
+                                .fill(.black.opacity(0.65))
+                                .frame(width: 200, height: 200)
+                            Button {
+                                refreshID = UUID()
+                            } label: {
+                                VStack(spacing: 10) {
+                                    Image(systemName: "arrow.clockwise.circle.fill")
+                                        .font(.system(size: 40))
+                                    Text("二维码已过期\n点击刷新")
+                                        .font(.system(size: 13))
+                                        .multilineTextAlignment(.center)
+                                }
+                                .foregroundColor(.white)
+                            }
+                        }
+                    }
                 }
-                .padding(.horizontal, 32)
+
+                Text(statusText)
+                    .font(.system(size: 14))
+                    .foregroundColor(statusColor)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 32)
 
                 Spacer()
             }
         }
-    }
-
-    private var buttonTitle: String {
-        if loginMode == 0 {
-            return smsStep == 0 ? "获取验证码" : "登录"
-        } else {
-            return "登录"
+        .task(id: refreshID) {
+            await loadAndPoll()
         }
     }
 
-    private var canProceed: Bool {
-        if loginMode == 0 {
-            return smsStep == 0 ? phone.count >= 11 : captcha.count >= 4
-        } else {
-            return email.contains("@") && password.count >= 1
+    private var statusText: String {
+        switch status {
+        case .loading:        return "正在生成二维码…"
+        case .waiting:        return "打开网易云 App，扫一扫登录"
+        case .scanned:        return "已扫码，请在手机上确认"
+        case .expired:        return ""
+        case .success:        return "登录成功"
+        case .error(let msg): return msg
+        }
+    }
+
+    private var statusColor: Color {
+        switch status {
+        case .scanned, .success: return Color.green.opacity(0.8)
+        case .error:             return Color.red.opacity(0.8)
+        default:                 return Color.white.opacity(0.6)
         }
     }
 
     @MainActor
-    private func handleAction() async {
-        isLoading = true
-        errorMessage = ""
+    private func loadAndPoll() async {
+        status = .loading
+        qrImageData = nil
         do {
-            if loginMode == 0 {
-                // 手机验证码
-                if smsStep == 0 {
-                    try await NeteaseAPI.shared.sendSMSCode(phone: phone)
-                    smsStep = 1
-                } else {
-                    let result = try await NeteaseAPI.shared.loginWithSMS(phone: phone, captcha: captcha)
-                    store.uid = result.uid
-                    store.username = result.name
+            let key = try await NeteaseAPI.shared.fetchQRKey()
+            let imgData = try await NeteaseAPI.shared.fetchQRImage(key: key)
+            qrImageData = imgData
+            status = .waiting
+
+            while true {
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+                let code = try await NeteaseAPI.shared.checkQRStatus(key: key)
+                switch code {
+                case 800:
+                    status = .expired
+                    return
+                case 802:
+                    status = .scanned
+                case 803:
+                    status = .success
+                    let (uid, name) = try await NeteaseAPI.shared.fetchCurrentUser()
+                    store.uid = uid
+                    store.username = name
                     store.isLoggedIn = true
                     dismiss()
+                    return
+                default:
+                    break  // 801: still waiting
                 }
-            } else {
-                // 邮箱密码
-                let result = try await NeteaseAPI.shared.loginWithEmail(email: email, password: password)
-                store.uid = result.uid
-                store.username = result.name
-                store.isLoggedIn = true
-                dismiss()
             }
+        } catch is CancellationError {
+            // 视图关闭，正常退出
         } catch {
-            errorMessage = error.localizedDescription
+            status = .error(error.localizedDescription)
         }
-        isLoading = false
     }
 }

@@ -15,16 +15,16 @@ final class NeteaseAPI {
     private let session: URLSession
 
     // weapi 固定加密常量
-    private let nonce = "0CoJUm6Qyw8W8jud"
-    private let secKey = "TA3YiYCfY2dDJQgg"
-    private let aesIV = "0102030405060708"
+    private let nonce     = "0CoJUm6Qyw8W8jud"
+    private let secKey    = "TA3YiYCfY2dDJQgg"
+    private let aesIV     = "0102030405060708"
     private let encSecKey = "84ca47bca10bad09a6b04c5c927ef077d9b9f1e37098aa3eac6ea70eb59df0aa28b691b7e75e4f1f9831754919ea784c8f74fbfadf2898b0be17849fd656060162857830e241aba44991601f137624094c114ea8d17bce815b0cd4e5b8e2fbaba978c6d1d14dc3d1faf852bdd28818031ccdaaa13a6018e1024e2aae98844210"
 
     private init() {
         let config = URLSessionConfiguration.default
         config.httpCookieAcceptPolicy = .always
-        config.httpShouldSetCookies = true
-        config.httpCookieStorage = .shared
+        config.httpShouldSetCookies    = true
+        config.httpCookieStorage       = .shared
         session = URLSession(configuration: config)
         setupDefaultCookies()
     }
@@ -37,12 +37,10 @@ final class NeteaseAPI {
         for (name, value) in pairs {
             if let c = HTTPCookie(properties: [
                 .domain: "music.163.com",
-                .path: "/",
-                .name: name,
-                .value: value
-            ]) {
-                HTTPCookieStorage.shared.setCookie(c)
-            }
+                .path:   "/",
+                .name:   name,
+                .value:  value
+            ]) { HTTPCookieStorage.shared.setCookie(c) }
         }
     }
 
@@ -51,11 +49,11 @@ final class NeteaseAPI {
     private func aesCBC(_ text: String, key: String) -> String {
         guard
             let textData = text.data(using: .utf8),
-            let keyBytes = key.data(using: .utf8),
-            let ivBytes = aesIV.data(using: .utf8)
+            let keyBytes  = key.data(using: .utf8),
+            let ivBytes   = aesIV.data(using: .utf8)
         else { return "" }
 
-        var out = [UInt8](repeating: 0, count: textData.count + kCCBlockSizeAES128)
+        var out    = [UInt8](repeating: 0, count: textData.count + kCCBlockSizeAES128)
         var outLen = 0
 
         let status = textData.withUnsafeBytes { tPtr in
@@ -86,17 +84,6 @@ final class NeteaseAPI {
         return ["params": params, "encSecKey": encSecKey]
     }
 
-    // MARK: - MD5
-
-    private func md5Hex(_ s: String) -> String {
-        let data = Data(s.utf8)
-        var digest = [UInt8](repeating: 0, count: Int(CC_MD5_DIGEST_LENGTH))
-        _ = data.withUnsafeBytes {
-            CC_MD5($0.baseAddress, CC_LONG(data.count), &digest)
-        }
-        return digest.map { String(format: "%02x", $0) }.joined()
-    }
-
     // MARK: - HTTP
 
     private func csrfToken() -> String {
@@ -110,8 +97,9 @@ final class NeteaseAPI {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        req.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
-        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        req.setValue("https://music.163.com",             forHTTPHeaderField: "Referer")
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                     forHTTPHeaderField: "User-Agent")
 
         let enc = encrypt(body)
         var allowed = CharacterSet.alphanumerics
@@ -128,50 +116,57 @@ final class NeteaseAPI {
         return json
     }
 
-    // MARK: - 登录
+    // MARK: - 二维码登录
 
-    func sendSMSCode(phone: String) async throws {
-        let res = try await post(path: "/sms/captcha/sent", body: ["cellphone": phone, "ctcode": "86"])
-        guard (res["code"] as? Int) == 200 else {
-            throw APIError.failed(res["message"] as? String ?? "发送验证码失败")
-        }
+    /// Step 1: 获取二维码唯一 key
+    func fetchQRKey() async throws -> String {
+        let res = try await post(path: "/login/qr/key",
+                                 body: ["time": Int(Date().timeIntervalSince1970)])
+        guard
+            let data = res["data"] as? [String: Any],
+            let key  = data["unikey"] as? String
+        else { throw APIError.failed("无法获取二维码 Key") }
+        return key
     }
 
-    func loginWithSMS(phone: String, captcha: String) async throws -> (uid: Int, name: String) {
-        let res = try await post(path: "/login/cellphone", body: [
-            "phone": phone,
-            "captcha": captcha,
-            "countrycode": "86",
-            "rememberLogin": true
-        ])
-        guard (res["code"] as? Int) == 200 else {
-            throw APIError.failed(res["message"] as? String ?? "登录失败")
+    /// Step 2: 生成二维码图片（返回 PNG Data）
+    func fetchQRImage(key: String) async throws -> Data {
+        let res = try await post(path: "/login/qr/create",
+                                 body: ["key": key, "qrimg": true])
+        guard
+            let data  = res["data"] as? [String: Any],
+            let qrimg = data["qrimg"] as? String
+        else { throw APIError.failed("无法获取二维码图片") }
+        // "data:image/png;base64,..."
+        let base64 = qrimg.components(separatedBy: ",").last ?? ""
+        guard let imgData = Data(base64Encoded: base64, options: .ignoreUnknownCharacters) else {
+            throw APIError.failed("二维码图片解码失败")
         }
+        return imgData
+    }
+
+    /// Step 3: 轮询扫码状态
+    /// 返回: 800=过期, 801=等待扫码, 802=已扫待确认, 803=登录成功
+    func checkQRStatus(key: String) async throws -> Int {
+        let res = try await post(path: "/login/qr/check",
+                                 body: ["key": key, "type": 1])
+        return res["code"] as? Int ?? 0
+    }
+
+    /// 803 成功后获取当前用户信息
+    func fetchCurrentUser() async throws -> (uid: Int, name: String) {
+        let res = try await post(path: "/nuser/account/get", body: [:])
         let profile = res["profile"] as? [String: Any]
-        let uid = profile?["userId"] as? Int ?? 0
+        let uid  = profile?["userId"]   as? Int    ?? 0
         let name = profile?["nickname"] as? String ?? "用户"
-        UserDefaults.standard.set(uid, forKey: "netease_uid")
-        UserDefaults.standard.set(name, forKey: "netease_name")
+        if uid > 0 {
+            UserDefaults.standard.set(uid,  forKey: "netease_uid")
+            UserDefaults.standard.set(name, forKey: "netease_name")
+        }
         return (uid, name)
     }
 
-    func loginWithEmail(email: String, password: String) async throws -> (uid: Int, name: String) {
-        let res = try await post(path: "/login", body: [
-            "username": email,
-            "password": md5Hex(password),
-            "rememberLogin": true
-        ])
-        guard (res["code"] as? Int) == 200 else {
-            let msg = res["message"] as? String ?? res["msg"] as? String ?? "登录失败"
-            throw APIError.failed(msg)
-        }
-        let profile = res["profile"] as? [String: Any]
-        let uid = profile?["userId"] as? Int ?? 0
-        let name = profile?["nickname"] as? String ?? "用户"
-        UserDefaults.standard.set(uid, forKey: "netease_uid")
-        UserDefaults.standard.set(name, forKey: "netease_name")
-        return (uid, name)
-    }
+    // MARK: - 状态查询
 
     var savedUID: Int? {
         let v = UserDefaults.standard.integer(forKey: "netease_uid")
@@ -187,16 +182,18 @@ final class NeteaseAPI {
     // MARK: - 喜欢的音乐
 
     func fetchLikedSongs(uid: Int) async throws -> [NeteaseSong] {
-        let r1 = try await post(path: "/user/playlist", body: ["uid": uid, "limit": 1, "offset": 0])
+        let r1 = try await post(path: "/user/playlist",
+                                body: ["uid": uid, "limit": 1, "offset": 0])
         guard
             let lists = r1["playlist"] as? [[String: Any]],
-            let lid = lists.first?["id"] as? Int
+            let lid   = lists.first?["id"] as? Int
         else { return [] }
 
-        let r2 = try await post(path: "/v3/playlist/detail", body: ["id": lid, "n": 1000])
+        let r2 = try await post(path: "/v3/playlist/detail",
+                                body: ["id": lid, "n": 1000])
         guard
             let playlist = r2["playlist"] as? [String: Any],
-            let tracks = playlist["tracks"] as? [[String: Any]]
+            let tracks   = playlist["tracks"] as? [[String: Any]]
         else { return [] }
 
         return tracks.compactMap { t -> NeteaseSong? in
@@ -204,22 +201,23 @@ final class NeteaseAPI {
             let ar = (t["ar"] as? [[String: Any]])?.first
             let al = t["al"] as? [String: Any]
             return NeteaseSong(
-                id: id,
-                name: name,
-                artist: ar?["name"] as? String ?? "",
-                albumId: al?["id"] as? Int ?? 0,
-                albumName: al?["name"] as? String ?? "",
+                id:            id,
+                name:          name,
+                artist:        ar?["name"]   as? String ?? "",
+                albumId:       al?["id"]     as? Int    ?? 0,
+                albumName:     al?["name"]   as? String ?? "",
                 albumCoverUrl: al?["picUrl"] as? String ?? ""
             )
         }
     }
 
     func fetchSongURL(id: Int) async throws -> URL? {
-        let res = try await post(path: "/song/enhance/player/url", body: ["ids": [id], "br": 320000])
+        let res = try await post(path: "/song/enhance/player/url",
+                                 body: ["ids": [id], "br": 320000])
         guard
-            let data = res["data"] as? [[String: Any]],
+            let data   = res["data"] as? [[String: Any]],
             let urlStr = data.first?["url"] as? String, !urlStr.isEmpty,
-            let url = URL(string: urlStr)
+            let url    = URL(string: urlStr)
         else { return nil }
         return url
     }
