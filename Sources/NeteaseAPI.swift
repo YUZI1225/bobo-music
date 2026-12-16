@@ -121,9 +121,9 @@ final class NeteaseAPI {
     // MARK: - 二维码登录
 
     /// Step 1: 获取二维码唯一 key
+    /// 接口要求 body 必须包含 {"type": 1}
     func fetchQRKey() async throws -> String {
-        let res = try await post(path: "/login/qr/key",
-                                 body: ["time": Int(Date().timeIntervalSince1970)])
+        let res = try await post(path: "/login/qr/key", body: ["type": 1])
         guard
             let data = res["data"] as? [String: Any],
             let key  = data["unikey"] as? String
