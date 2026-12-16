@@ -121,7 +121,8 @@ final class NeteaseAPI {
 
         let (data, _) = try await session.data(for: req)
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw APIError.failed("无法解析响应: " + String(data: data, encoding: .utf8).map { String($0.prefix(120)) } ?? "(空)")
+            let raw = String((String(data: data, encoding: .utf8) ?? "(空)").prefix(120))
+            throw APIError.failed("无法解析响应: \(raw)")
         }
         return json
     }
@@ -146,7 +147,8 @@ final class NeteaseAPI {
 
         let (data, _) = try await session.data(for: req)
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw APIError.failed("api通道无法解析响应: " + String(data: data, encoding: .utf8).map { String($0.prefix(120)) } ?? "(空)")
+            let raw = String((String(data: data, encoding: .utf8) ?? "(空)").prefix(120))
+            throw APIError.failed("api通道无法解析响应: \(raw)")
         }
         return json
     }
@@ -166,7 +168,8 @@ final class NeteaseAPI {
            let key = data["unikey"] as? String, !key.isEmpty {
             return key
         }
-        throw APIError.failed("Key失败 code=\(res["code"] ?? -1) \(describe(res))")
+        let code = res["code"] as? Int ?? -1
+        throw APIError.failed("Key失败 code=\(code) \(describe(res))")
     }
 
     /// Step 2: 本地用 CIFilter 生成二维码图片（返回 PNG Data）
