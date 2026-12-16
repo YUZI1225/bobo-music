@@ -1,0 +1,166 @@
+name: build-ipa
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  APP_NAME: BOBO_MUSIC
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Calculate app version
+        run: |
+          SEQUENCE=$GITHUB_RUN_NUMBER
+          MAJOR=1
+          MINOR=0
+          PATCH=$SEQUENCE
+          APP_VERSION="$MAJOR.$MINOR.$PATCH"
+          BUILD_NUMBER="$GITHUB_RUN_NUMBER"
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+          echo "Version: $APP_VERSION ($BUILD_NUMBER)"
+
+      - name: Select Xcode
+        run: |
+          XCODE=$(ls /Applications | grep "^Xcode" | sort -V | tail -1)
+          sudo xcode-select -s /Applications/$XCODE
+          xcodebuild -version
+
+      - name: Install XcodeGen and SVG renderer
+        run: brew install xcodegen librsvg
+
+      - name: Generate App Icon asset
+        run: |
+          mkdir -p Assets.xcassets/AppIcon.appiconset
+          rsvg-convert --width 1024 --height 1024 AppIcon.svg \
+            --output Assets.xcassets/AppIcon.appiconset/AppIcon.png
+          cat > Assets.xcassets/AppIcon.appiconset/Contents.json <<'JSON'
+          {
+            "images": [
+              {
+                "filename": "AppIcon.png",
+                "idiom": "universal",
+                "platform": "ios",
+                "size": "1024x1024"
+              }
+            ],
+            "info": {
+              "author": "xcode",
+              "version": 1
+            }
+          }
+          JSON
+          test -s Assets.xcassets/AppIcon.appiconset/AppIcon.png
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project BOBO_MUSIC.xcodeproj \
+            -scheme BOBO_MUSIC \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            2>&1 | tee build.log
+
+      - name: Show build errors
+        if: failure()
+        run: |
+          set +e
+          STRIP='s|/Users/runner/work/[^/]*/[^/]*/||g'
+
+          if [ -f build.log ]; then
+            grep -E "(error:|ld: |Undefined symbol|clang: error|BUILD FAILED|Command .* failed|The following build commands failed)" build.log \
+              | sed -e "$STRIP" > build-error.txt
+            if [ ! -s build-error.txt ]; then
+              tail -80 build.log | sed -e "$STRIP" > build-error.txt
+            fi
+          else
+            echo "(没有 build.log，失败发生在编译之前)" > build-error.txt
+          fi
+
+          {
+            echo "### 编译错误（构建 #${{ github.run_number }}，版本 ${APP_VERSION} (${BUILD_NUMBER})）"
+            echo
+            echo '```'
+            cat build-error.txt
+            echo '```'
+            if [ -f build.log ]; then
+              echo "<details><summary>build.log 末尾 40 行</summary>"
+              echo
+              echo '```'
+              tail -40 build.log | sed -e "$STRIP"
+              echo '```'
+              echo "</details>"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Package IPA
+        run: |
+          APP="build/Build/Products/Release-iphoneos/${APP_NAME}.app"
+          test -d "$APP" || { echo "::error::找不到构建产物 $APP"; exit 1; }
+
+          if [ ! -f "$APP/Info.plist" ]; then
+            echo "warning: 产物里没有 Info.plist，用模板补齐"
+            cp Info.plist "$APP/Info.plist"
+          fi
+
+          test -s "$APP/Assets.car" || { echo "::error::Assets.car 缺失"; exit 1; }
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIcons:CFBundlePrimaryIcon" "$APP/Info.plist" >/dev/null || {
+            echo "::error::AppIcon 未写入应用 Info.plist"
+            exit 1
+          }
+          plutil -replace CFBundleExecutable -string "$APP_NAME" "$APP/Info.plist"
+          plutil -replace CFBundleIdentifier -string "com.bobo.music" "$APP/Info.plist"
+          plutil -replace CFBundleName -string "$APP_NAME" "$APP/Info.plist"
+          plutil -replace CFBundleShortVersionString -string "$APP_VERSION" "$APP/Info.plist"
+          plutil -replace CFBundleVersion -string "$BUILD_NUMBER" "$APP/Info.plist"
+
+          rm -rf Payload BOBO_MUSIC.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          ditto -c -k --norsrc --noextattr --keepParent Payload BOBO_MUSIC.ipa
+
+          echo "---- ipa 内容前 25 行 ----"
+          unzip -l BOBO_MUSIC.ipa | head -25
+          if ! unzip -l BOBO_MUSIC.ipa | grep -q "^.*Payload/${APP_NAME}.app/Info.plist$"; then
+            echo "::error::ipa 结构异常"
+            exit 1
+          fi
+
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist")
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist")
+          echo "APP_VERSION_LABEL=$VERSION ($BUILD)" >> "$GITHUB_ENV"
+          echo "TAG=build-${{ github.run_number }}-$BUILD" >> "$GITHUB_ENV"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: BOBO_MUSIC-ipa
+          path: BOBO_MUSIC.ipa
+          retention-days: 7
+
+      - name: Publish IPA as release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$TAG" BOBO_MUSIC.ipa \
+            --title "BOBO MUSIC $APP_VERSION_LABEL" \
+            --notes "自动构建 #${{ github.run_number }}，版本 $APP_VERSION_LABEL。直接下载 BOBO_MUSIC.ipa 用签名工具安装。" \
+            --latest
