@@ -50,28 +50,30 @@ struct Cover: View {
     }
 }
 
-// MARK: - 书架封面墙（Sleeve 风格）
+// MARK: - Coverflow 封面墙
 
 struct AlbumCarouselView: View {
     let albums: [NeteaseAlbum]
     @EnvironmentObject private var store: AppStore
 
-    /// 当前分数索引（0 = 第一张专辑，1.5 = 在第 1、2 张之间）
-    @State private var pos:          CGFloat = 0
-    /// pos 四舍五入后的整数，用于 visibleRange 和触觉反馈
-    @State private var center:       Int     = 0
+    @State private var pos:          CGFloat = 0   // 分数索引
+    @State private var center:       Int     = 0   // pos 四舍五入
     @State private var isDragging:   Bool    = false
     @State private var dragStartPos: CGFloat = 0
 
-    @State private var feedbackGen  = UIImpactFeedbackGenerator(style: .medium)
-    @State private var selectionGen = UISelectionFeedbackGenerator()
-
     // 布局常量
-    private let selectedW: CGFloat = 220  // 选中专辑宽度（正方形）
-    private let stripW:    CGFloat = 54   // 未选中条带宽度
-    private let cardH:     CGFloat = 220  // 统一高度
-    private let gap:       CGFloat = 8    // 卡片间距
-    private let ptPerUnit: CGFloat = 65   // 拖动灵敏度
+    private let cardSize:     CGFloat = 240   // 正方形封面边长
+    private let reflectH:     CGFloat = 108   // 倒影高度
+    private let reflectGap:   CGFloat = 6     // 封面与倒影间距
+    private let spacing:      CGFloat = 88    // 相邻卡片 X 间距
+    private let anglePerUnit: Double  = 54    // 每单位 Y 旋转角度（度）
+    private let maxAngle:     Double  = 66    // 最大旋转角度
+    private let ptPerUnit:    CGFloat = 68    // 拖动像素 / 一个专辑步
+
+    // 轴心归一化 Y（以主封面中心为旋转轴）
+    private var pivotY: CGFloat {
+        (cardSize / 2) / (cardSize + reflectGap + reflectH)
+    }
 
     var body: some View {
         if albums.isEmpty {
@@ -99,105 +101,83 @@ struct AlbumCarouselView: View {
     }
 
     private var visibleRange: ClosedRange<Int> {
-        let lo = max(0, center - 6)
-        let hi = min(albums.count - 1, center + 6)
+        let lo = max(0, center - 5)
+        let hi = min(albums.count - 1, center + 5)
         return lo...max(lo, hi)
     }
 
-    // MARK: 单张卡片
+    // MARK: 单张卡片（主封面 + 倒影）
 
     @ViewBuilder
     private func cardView(i: Int, geo: GeometryProxy) -> some View {
-        let frac  = CGFloat(i) - pos
-        let af    = abs(frac)
-        let w     = itemWidth(frac)
-        let xPos  = geo.size.width / 2 + xOffset(frac: frac)
-        let isNear = af < 0.5   // 认为是选中状态
-        let alpha  = Double(max(CGFloat(0.25), 1 - max(CGFloat(0), af - 0.6) * 0.55))
+        let frac     = CGFloat(i) - pos
+        let af       = abs(Double(frac))
+        // 右边卡片向左倾（负角），左边向右倾（正角）
+        let angle    = Angle(degrees: min(af * anglePerUnit, maxAngle) * (frac > 0 ? -1 : 1))
+        let xPos     = geo.size.width  / 2 + frac * spacing
+        let totalH   = cardSize + reflectGap + reflectH
+        let yPos     = geo.size.height / 2 - totalH * 0.08  // 略高留倒影空间
+        let scale    = CGFloat(max(0.76, 1.0 - af * 0.1))
+        let dim      = CGFloat(min(0.6, af * 0.3))
+        let isNear   = af < 0.5
 
-        Cover(key: albums[i].coverUrl)
-            .frame(width: w, height: cardH)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay(alignment: .bottom) {
-                if isNear {
-                    LinearGradient(colors: [.clear, .black.opacity(0.65)],
-                                   startPoint: .top, endPoint: .bottom)
-                        .frame(height: 90)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                        .opacity(Double(1 - af * 2))
+        ZStack(alignment: .top) {
+            // ── 主封面 ──
+            Cover(key: albums[i].coverUrl)
+                .frame(width: cardSize, height: cardSize)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12)
+                        .fill(Color.black.opacity(dim))
                         .allowsHitTesting(false)
                 }
-            }
-            .overlay(alignment: .bottom) {
-                if isNear {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(albums[i].name)
-                            .font(.system(size: 14, weight: .bold))
-                            .lineLimit(1)
-                        Text(albums[i].artist)
-                            .font(.caption2)
-                            .opacity(0.75)
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 10)
-                    .foregroundColor(.white)
-                    .opacity(Double(1 - af * 2))
+                .shadow(color: .black.opacity(isNear ? 0.55 : 0.2),
+                        radius: isNear ? 20 : 8,
+                        y:      isNear ?  8 : 3)
+
+            // ── 倒影 ──
+            Cover(key: albums[i].coverUrl)
+                .frame(width: cardSize, height: cardSize)
+                .scaleEffect(y: -1)                 // 垂直镜像
+                .frame(height: reflectH, alignment: .top)
+                .clipped()
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .opacity(0.38)
+                .mask {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: 0.0),
+                            .init(color: .clear, location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint:   .bottom
+                    )
                 }
-            }
-            .shadow(color: .black.opacity(isNear ? 0.4 : 0.12),
-                    radius: isNear ? 14 : 4,
-                    y:      isNear ?  7 : 2)
-            .opacity(alpha)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if isNear {
-                    if let song = store.songsForAlbum(id: albums[i].id).first {
-                        store.play(song)
-                    }
-                } else {
-                    selectionGen.selectionChanged()
-                    animateTo(i)
-                }
-            }
-            .position(x: xPos, y: geo.size.height / 2)
-            .zIndex(isNear ? 100 : Double(50 - af * 5))
-    }
-
-    // MARK: 宽度计算
-
-    /// frac=0 → selectedW；|frac|≥1 → stripW；中间线性插值
-    private func itemWidth(_ frac: CGFloat) -> CGFloat {
-        let t = min(CGFloat(1), abs(frac))
-        return selectedW * (1 - t) + stripW * t
-    }
-
-    // MARK: 位置计算（连续可微，无跳变）
-
-    /// 对 frac 积分得到距屏幕中心的 X 偏移
-    ///
-    /// |frac| ≤ 1：宽度从 selectedW 线性过渡到 stripW
-    ///   offset = selectedW·|f| + (stripW−selectedW)·|f|²/2 + gap·|f|
-    ///
-    /// |frac| > 1：每步固定占 (stripW + gap)
-    ///   offset = base + (|f|−1)·(stripW+gap)
-    private func xOffset(frac: CGFloat) -> CGFloat {
-        let af   = abs(frac)
-        let sign: CGFloat = frac >= 0 ? 1 : -1
-        let raw: CGFloat
-        if af <= 1 {
-            raw = selectedW * af
-                + (stripW - selectedW) * af * af / 2
-                + gap * af
-        } else {
-            let base = (selectedW + stripW) / 2 + gap
-            raw = base + (af - 1) * (stripW + gap)
+                .padding(.top, cardSize + reflectGap)
+                .allowsHitTesting(false)
         }
-        return sign * raw
+        .frame(width: cardSize, height: totalH)
+        // 以主封面中心为旋转轴
+        .rotation3DEffect(angle,
+                          axis: (x: 0, y: 1, z: 0),
+                          anchor: UnitPoint(x: 0.5, y: pivotY),
+                          perspective: 0.001)
+        .scaleEffect(scale)
+        .position(x: xPos, y: yPos)
+        .zIndex(Double(100) - af * 10)
+        .contentShape(Rectangle().size(CGSize(width: cardSize, height: cardSize)))
+        .onTapGesture {
+            if isNear {
+                if let song = store.songsForAlbum(id: albums[i].id).first {
+                    store.play(song)
+                }
+            } else {
+                animateTo(i)
+            }
+        }
     }
 
-    // MARK: 拖动手势
+    // MARK: 拖动手势（无音效无触感）
 
     private var dragGesture: some Gesture {
         DragGesture(minimumDistance: 8)
@@ -206,11 +186,10 @@ struct AlbumCarouselView: View {
                     isDragging   = true
                     dragStartPos = pos
                 }
-                let raw = dragStartPos - v.translation.width / ptPerUnit
+                let raw    = dragStartPos - v.translation.width / ptPerUnit
                 let newPos = max(0, min(CGFloat(albums.count - 1), raw))
                 let newCenter = Int(newPos.rounded())
                 if newCenter != center {
-                    feedbackGen.impactOccurred(intensity: 0.6)
                     center = newCenter
                     prefetch(around: center)
                 }
@@ -218,10 +197,9 @@ struct AlbumCarouselView: View {
             }
             .onEnded { v in
                 isDragging = false
-                let velocity   = -v.velocity.width / (ptPerUnit * 2.5)
-                let rawTarget  = pos + velocity
-                let snapped    = min(max(Int(rawTarget.rounded()), 0), albums.count - 1)
-                selectionGen.selectionChanged()
+                let velocity = -v.velocity.width / (ptPerUnit * 2.5)
+                let raw      = pos + velocity
+                let snapped  = min(max(Int(raw.rounded()), 0), albums.count - 1)
                 withAnimation(.spring(response: 0.4, dampingFraction: 0.82)) {
                     pos    = CGFloat(snapped)
                     center = snapped
@@ -255,8 +233,8 @@ struct AlbumCarouselView: View {
 
     private func prefetch(around i: Int) {
         guard albums.indices.contains(i) else { return }
-        let lo = max(0, i - 6)
-        let hi = min(albums.count - 1, i + 6)
+        let lo = max(0, i - 5)
+        let hi = min(albums.count - 1, i + 5)
         CoverCache.shared.warm((lo...hi).map { albums[$0].coverUrl })
         var ids: [Int] = []
         for idx in [i - 1, i, i + 1] where albums.indices.contains(idx) {
