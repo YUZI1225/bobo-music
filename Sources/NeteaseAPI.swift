@@ -126,21 +126,14 @@ final class NeteaseAPI {
         return json
     }
 
-    /// 不加密的 /api 直连备用通道
-    private func postPlain(path: String, body: [String: Any]) async throws -> [String: Any] {
-        let url = URL(string: "https://music.163.com/api\(path)")!
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        req.setValue("https://music.163.com",             forHTTPHeaderField: "Referer")
+    /// /api 直连 GET 通道（二维码登录备用）
+    private func getPlain(path: String, query: [String: String]) async throws -> [String: Any] {
+        var comps = URLComponents(string: "https://music.163.com/api\(path)")!
+        comps.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+        var req = URLRequest(url: comps.url!)
+        req.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
         req.setValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
                      forHTTPHeaderField: "User-Agent")
-
-        let form = body.map { key, value -> String in
-            let v = value as? String ?? "\(value)"
-            return "\(key)=\(v.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? v)"
-        }.joined(separator: "&")
-        req.httpBody = form.data(using: .utf8)
 
         let (data, _) = try await session.data(for: req)
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -150,19 +143,38 @@ final class NeteaseAPI {
         return json
     }
 
+    /// 把 "k1=v1; k2=v2" 写入 cookie 存储
+    private func applyCookieString(_ raw: String) {
+        for pair in raw.split(separator: ";") {
+            let kv = pair.split(separator: "=", maxSplits: 1)
+            guard kv.count == 2 else { continue }
+            let name  = kv[0].trimmingCharacters(in: .whitespaces)
+            let value = kv[1].trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty, !value.isEmpty else { continue }
+            if let c = HTTPCookie(properties: [
+                .domain: ".music.163.com", .path: "/",
+                .name: name, .value: value
+            ]) { HTTPCookieStorage.shared.setCookie(c) }
+        }
+    }
+
     // MARK: - 二维码登录
 
     func fetchQRKey() async throws -> String {
-        var res = try await post(path: "/login/qr/key", body: ["type": 1])
-        if let data = res["data"] as? [String: Any],
-           let key = data["unikey"] as? String, !key.isEmpty {
+        // weapi 正规通道：/login/qrcode/unikey
+        var res = try await post(path: "/login/qrcode/unikey", body: ["type": 1])
+        if let d = res["data"] as? [String: Any],
+           let key = d["unikey"] as? String, !key.isEmpty {
             return key
         }
-        res = try await postPlain(path: "/login/qr/key", body: ["type": 1])
-        if let data = res["data"] as? [String: Any],
-           let key = data["unikey"] as? String, !key.isEmpty {
+        if let key = res["unikey"] as? String, !key.isEmpty { return key }
+        // /api 直连 GET 备用
+        res = try await getPlain(path: "/login/qrcode/unikey", query: ["type": "1"])
+        if let d = res["data"] as? [String: Any],
+           let key = d["unikey"] as? String, !key.isEmpty {
             return key
         }
+        if let key = res["unikey"] as? String, !key.isEmpty { return key }
         let code = res["code"] as? Int ?? -1
         throw APIError.failed("Key失败 code=\(code) \(describe(res))")
     }
@@ -193,12 +205,18 @@ final class NeteaseAPI {
 
     /// 返回: 800=过期, 801=等待扫码, 802=已扫待确认, 803=登录成功
     func checkQRStatus(key: String) async throws -> Int {
-        var res = try await post(path: "/login/qr/check",
+        var res = try await post(path: "/login/qrcode/client/login",
                                  body: ["key": key, "type": 1])
-        if let code = res["code"] as? Int, code > 0 { return code }
-        res = try await postPlain(path: "/login/qr/check",
-                                  body: ["key": key, "type": 1])
-        return res["code"] as? Int ?? 0
+        var code = res["code"] as? Int ?? 0
+        if code <= 0 {
+            res  = try await getPlain(path: "/login/qrcode/client/login",
+                                      query: ["key": key, "type": "1"])
+            code = res["code"] as? Int ?? 0
+        }
+        if code == 803, let cookie = res["cookie"] as? String, !cookie.isEmpty {
+            applyCookieString(cookie)
+        }
+        return code
     }
 
     // MARK: - 用户信息
