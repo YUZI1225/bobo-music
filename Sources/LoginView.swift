@@ -11,7 +11,6 @@ struct LoginView: View {
         ZStack {
             Color(red: 0.08, green: 0.06, blue: 0.1).ignoresSafeArea()
             VStack(spacing: 0) {
-                // 顶栏
                 HStack {
                     Text("登录网易云音乐")
                         .font(.headline)
@@ -23,7 +22,6 @@ struct LoginView: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 14)
 
-                // 提示
                 Text(statusText)
                     .font(.caption)
                     .foregroundColor(failed ? .red : .white.opacity(0.5))
@@ -31,7 +29,6 @@ struct LoginView: View {
                     .padding(.horizontal, 20)
                     .padding(.bottom, 10)
 
-                // 内嵌登录页
                 WebLoginView { uid, name in
                     store.isLoggedIn = true
                     store.uid        = uid
@@ -60,17 +57,20 @@ struct WebLoginView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> WKWebView {
-        let webView = WKWebView(frame: .zero)
-        webView.navigationDelegate = context.coordinator
-        webView.backgroundColor    = .clear
-        webView.isOpaque           = false
-        context.coordinator.webView = webView
+        // 桌面 UA：让网易云走完整 web 端登录，避免跳 App
+        let desktopUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        let config = WKWebViewConfiguration()
+        config.applicationNameForUserAgent = ""
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.customUserAgent       = desktopUA
+        webView.navigationDelegate    = context.coordinator
+        webView.backgroundColor       = .clear
+        webView.isOpaque              = false
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        context.coordinator.webView  = webView
 
         if let url = URL(string: "https://music.163.com/#/login") {
-            var req = URLRequest(url: url)
-            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
-                         forHTTPHeaderField: "User-Agent")
-            webView.load(req)
+            webView.load(URLRequest(url: url))
         }
         return webView
     }
@@ -91,13 +91,28 @@ struct WebLoginView: UIViewRepresentable {
             self.onError    = onError
         }
 
+        // 每次导航结束都（重）启计时器，hash 路由跳转也能覆盖到
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             startPolling(webView)
         }
 
+        func webView(_ webView: WKWebView,
+                     decidePolicyFor action: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            decisionHandler(.allow)
+            // hash 路由切换不会触发 didFinish，在这里补启计时器
+            if action.navigationType == .linkActivated || action.navigationType == .other {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self, weak webView] in
+                    guard let self, let wv = webView else { return }
+                    self.startPolling(wv)
+                }
+            }
+        }
+
         private func startPolling(_ webView: WKWebView) {
+            guard !didLogin else { return }
             timer?.invalidate()
-            timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self, weak webView] _ in
+            timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self, weak webView] _ in
                 guard let self, let wv = webView else { return }
                 self.checkLogin(wv)
             }
@@ -107,7 +122,7 @@ struct WebLoginView: UIViewRepresentable {
             guard !didLogin else { return }
             webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
                 guard let self, !self.didLogin else { return }
-                guard let musicU = cookies.first(where: { $0.name == "MUSIC_U" }) else { return }
+                guard cookies.first(where: { $0.name == "MUSIC_U" }) != nil else { return }
                 self.didLogin = true
                 self.timer?.invalidate()
 
@@ -116,15 +131,11 @@ struct WebLoginView: UIViewRepresentable {
                     HTTPCookieStorage.shared.setCookie(c)
                 }
 
-                // 用 MUSIC_U 换取 uid/name
                 Task {
                     do {
                         let (uid, name) = try await NeteaseAPI.shared.fetchCurrentUser()
                         await MainActor.run { self.onLoggedIn(uid, name) }
                     } catch {
-                        // fetchCurrentUser 失败时，仍标记登录成功但 uid=0
-                        // ContentView 的 isLoggedIn 由 isLoggedIn() 检查 cookie 决定
-                        let _ = musicU.value  // 已同步 cookie，视为成功
                         await MainActor.run { self.onLoggedIn(0, "用户") }
                     }
                 }
