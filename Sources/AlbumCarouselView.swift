@@ -87,6 +87,7 @@ struct AlbumCarouselView: View {
     }
 
     var body: some View {
+        if albums.isEmpty { Color.clear; return }
         GeometryReader { geo in
             ZStack {
                 ForEach(visible, id: \.self) { i in
@@ -121,21 +122,21 @@ struct AlbumCarouselView: View {
 
     @ViewBuilder
     private func card(at i: Int, in geo: GeometryProxy) -> some View {
-        let frac = CGFloat(i) - pos
-        let angle = -atan(frac * 1.9) * 180 / .pi
-        let scale = max(0.5, 1 - abs(frac) * 0.16)
-        let alpha = max(0.2, 1 - max(0, abs(frac) - 1) * 0.32)
+        let frac     = CGFloat(i) - pos
+        let angle    = -atan(frac * 1.9) * 180 / .pi
+        let scale    = max(0.5, 1 - abs(frac) * 0.16)
+        let alpha    = max(0.2, 1 - max(0, abs(frac) - 1) * 0.32)
         let centered = max(0, 1 - abs(frac))
-        let album = albums[i]
+        let album    = albums[i]
         let isNowPlaying = store.currentSong?.albumId == album.id
 
         Cover(key: album.coverUrl)
             .frame(width: cardW, height: cardH)
             .cornerRadius(10)
-            .overlay {\nn                LinearGradient(colors: [.clear, .black.opacity(0.72)],
-                                startPoint: .top, endPoint: .bottom)
+            .overlay(alignment: .bottom) {
+                LinearGradient(colors: [.clear, .black.opacity(0.72)],
+                               startPoint: .top, endPoint: .bottom)
                     .frame(height: 132)
-                    .frame(maxHeight: .infinity, alignment: .bottom)
                     .allowsHitTesting(false)
             }
             .overlay(alignment: .bottom) {
@@ -158,14 +159,14 @@ struct AlbumCarouselView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.bottom, 18)
-                .opacity(centered)
+                .opacity(Double(centered))
                 .allowsHitTesting(false)
             }
-            .shadow(color: .black.opacity(0.5 * centered), radius: 14, y: 10)
+            .shadow(color: .black.opacity(Double(centered) * 0.5), radius: 14, y: 10)
             .scaleEffect(scale)
-            .rotation3DEffect(.degrees(angle), axis: (x: 0, y: 1, z: 0),
+            .rotation3DEffect(.degrees(Double(angle)), axis: (x: 0, y: 1, z: 0),
                               anchor: .bottom, perspective: 0.5)
-            .opacity(alpha)
+            .opacity(Double(alpha))
             .contentShape(Rectangle())
             .onTapGesture {
                 if i == center {
@@ -181,7 +182,7 @@ struct AlbumCarouselView: View {
             }
             .position(x: geo.size.width / 2 + frac * stepX,
                       y: geo.size.height / 2)
-            .zIndex(1000 - abs(frac))
+            .zIndex(Double(1000 - abs(frac)))
     }
 
     // MARK: 拖动
@@ -200,8 +201,8 @@ struct AlbumCarouselView: View {
                 dragPos = raw
             }
             .onEnded { v in
-                let raw = CGFloat(center) - v.translation.width / ptPerCard
-                let fling = CGFloat(v.velocity.width / ptPerCard) * 0.12
+                let raw    = CGFloat(center) - v.translation.width / ptPerCard
+                let fling  = CGFloat(v.velocity.width / ptPerCard) * 0.12
                 let target = Int((raw - fling).rounded())
                 let clamped = min(max(target, 0), albums.count - 1)
                 selection.selectionChanged()
