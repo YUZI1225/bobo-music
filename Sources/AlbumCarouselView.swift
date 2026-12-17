@@ -4,27 +4,33 @@ struct AlbumCarouselView: View {
     let albums: [NeteaseAlbum]
     @EnvironmentObject var store: AppStore
     @State private var index = 0
+    @State private var scrollPos: CGFloat = 0   // fractional card index
 
     private let card: CGFloat = 290
+    private let step: CGFloat = 142
 
     var body: some View {
         GeometryReader { geo in
             ZStack {
                 ForEach(visibleIndices, id: \.self) { i in
-                    let offset = i - index
+                    let frac = CGFloat(i) - scrollPos
                     AlbumCardView(album: albums[i], size: card)
-                        .scaleEffect(scale(offset))
+                        .scaleEffect(continuousScale(frac))
                         .rotation3DEffect(
-                            .degrees(rotation(offset)),
+                            .degrees(continuousRotation(frac)),
                             axis: (x: 0, y: 1, z: 0),
                             perspective: 0.4
                         )
-                        .offset(x: xOffset(offset, width: geo.size.width))
-                        .zIndex(Double(20 - abs(offset)))
+                        .offset(x: frac * step)
+                        .zIndex(i == index ? 20 : Double(10 - abs(i - index)))
                         .onTapGesture {
-                            withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) {
-                                if offset == 0 { playCurrent() }
-                                else { index = i }
+                            if abs(frac) < 0.35 {
+                                playCurrent()
+                            } else {
+                                withAnimation(.interactiveSpring(response: 0.3, dampingFraction: 0.8)) {
+                                    index = i
+                                    scrollPos = CGFloat(i)
+                                }
                             }
                         }
                 }
@@ -32,39 +38,48 @@ struct AlbumCarouselView: View {
             .frame(width: geo.size.width, height: geo.size.height)
             .contentShape(Rectangle())
             .gesture(
-                DragGesture(minimumDistance: 20)
+                DragGesture(minimumDistance: 10)
+                    .onChanged { v in
+                        // Live-track finger — no withAnimation, runs at full display refresh rate
+                        let raw = CGFloat(index) - v.translation.width / step
+                        // Allow tiny overscroll at edges for a natural feel
+                        scrollPos = max(-0.3, min(CGFloat(albums.count - 1) + 0.3, raw))
+                    }
                     .onEnded { v in
-                        withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) {
-                            if v.translation.width < -50 { index = min(index + 1, albums.count - 1) }
-                            else if v.translation.width > 50 { index = max(index - 1, 0) }
+                        let velocity = v.predictedEndTranslation.width - v.translation.width
+                        var target = index
+                        if v.translation.width < -20 || velocity < -80 {
+                            target = min(index + 1, albums.count - 1)
+                        } else if v.translation.width > 20 || velocity > 80 {
+                            target = max(index - 1, 0)
+                        }
+                        index = target
+                        withAnimation(.interactiveSpring(response: 0.3, dampingFraction: 0.82, blendDuration: 0.1)) {
+                            scrollPos = CGFloat(target)
                         }
                     }
             )
         }
-        .onChange(of: albums.count) { n in if index >= n { index = 0 } }
+        .onChange(of: albums.count) { n in
+            if index >= n { index = 0; scrollPos = 0 }
+        }
     }
 
     private var visibleIndices: [Int] {
         guard !albums.isEmpty else { return [] }
-        return Array(max(0, index - 3) ... min(albums.count - 1, index + 3))
+        let lo = max(0, Int(floor(scrollPos)) - 3)
+        let hi = min(albums.count - 1, Int(ceil(scrollPos)) + 3)
+        return Array(lo...hi)
     }
 
-    // scale: center full size, sides shrink gently
-    private func scale(_ offset: Int) -> CGFloat {
-        let s: [CGFloat] = [1.0, 0.95, 0.90, 0.86]
-        return s[min(abs(offset), 3)]
+    // Continuous scale: 1.0 at center, gently shrinks toward edges
+    private func continuousScale(_ frac: CGFloat) -> CGFloat {
+        max(0.86, 1.0 - abs(frac) * 0.05)
     }
 
-    // rotation: 55° for ±1, 68° for ±2, 76° for ±3
-    private func rotation(_ offset: Int) -> Double {
-        let a: [Double] = [0, 55, 68, 76]
-        let i = min(abs(offset), 3)
-        return Double(offset >= 0 ? 1 : -1) * a[i]
-    }
-
-    // step ~140 pt: ±1 cards peek out clearly, ±2 cards barely visible at edges
-    private func xOffset(_ offset: Int, width: CGFloat) -> CGFloat {
-        CGFloat(offset) * min(width * 0.33, 142)
+    // Continuous rotation: proportional to fractional offset, clamped
+    private func continuousRotation(_ frac: CGFloat) -> Double {
+        max(-76, min(76, Double(frac) * 55.0))
     }
 
     private func playCurrent() {
