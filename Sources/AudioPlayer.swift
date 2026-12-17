@@ -6,9 +6,11 @@ final class AudioPlayer: ObservableObject {
     private var player: AVPlayer?
     private var ready: AVPlayer?
     private var readyURL: URL?
+    private var endObserver: NSObjectProtocol?
     @Published var isPlaying = false
     @MainActor private var urls: [Int: (URL, Date)] = [:]
     @MainActor private var jobs: [Int: Task<URL?, Error>] = [:]
+    var onTrackEnded: (() -> Void)?
 
     private init() {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
@@ -22,7 +24,7 @@ final class AudioPlayer: ObservableObject {
         defer { jobs[id] = nil }
         let url = try await job.value
         if let url = url {
-            if urls.count >= 64 { urls.removeAll() }
+            if urls.count >= 160 { urls.removeAll() }
             urls[id] = (url, Date())
         }
         return url
@@ -30,7 +32,7 @@ final class AudioPlayer: ObservableObject {
 
     private func makePlayer(_ url: URL) -> AVPlayer {
         let item = AVPlayerItem(url: url)
-        item.preferredForwardBufferDuration = 4
+        item.preferredForwardBufferDuration = 12
         return AVPlayer(playerItem: item)
     }
     func preload(url: URL) {
@@ -51,9 +53,16 @@ final class AudioPlayer: ObservableObject {
         if readyURL == url, let p = ready, p.status != .failed, p.currentItem?.status != .failed { next = p }
         else { next = makePlayer(url) }
         clearPreload()
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
         player?.pause()
         try? AVAudioSession.sharedInstance().setActive(true)
         player = next
+        if let item = next.currentItem {
+            endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+                self?.isPlaying = false
+                self?.onTrackEnded?()
+            }
+        }
         next.playImmediately(atRate: 1)
         isPlaying = true
     }
@@ -64,6 +73,7 @@ final class AudioPlayer: ObservableObject {
     }
     func stop() {
         clearPreload()
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
         player?.pause()
         player = nil
         isPlaying = false
