@@ -126,7 +126,7 @@ final class NeteaseAPI {
         return json
     }
 
-    /// /api 直连 GET 通道（二维码登录备用）
+    /// /api 直连 GET 通道（备用）
     private func getPlain(path: String, query: [String: String]) async throws -> [String: Any] {
         var comps = URLComponents(string: "https://music.163.com/api\(path)")!
         comps.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
@@ -258,10 +258,15 @@ final class NeteaseAPI {
 
         let r2 = try await post(path: "/v3/playlist/detail",
                                 body: ["id": lid, "n": 1000])
-        guard
-            let playlist = r2["playlist"] as? [String: Any],
-            let tracks   = playlist["tracks"] as? [[String: Any]]
-        else { return [] }
+        var tracks: [[String: Any]] = []
+        if let playlist = r2["playlist"] as? [String: Any],
+           let t = playlist["tracks"] as? [[String: Any]] {
+            tracks = t
+        } else if let t = r2["trackIds"] as? [[String: Any]] {
+            // 详情接口只给 trackIds 时，逐批取歌曲详情补齐
+            let ids = t.compactMap { $0["id"] as? Int }
+            tracks = try await fetchSongDetails(ids: ids)
+        }
 
         return tracks.compactMap { t -> NeteaseSong? in
             guard let id = t["id"] as? Int, let name = t["name"] as? String else { return nil }
@@ -278,20 +283,44 @@ final class NeteaseAPI {
         }
     }
 
-    // MARK: - 播放地址（320k → 192k → 128k → 任意码率降级）
+    private func fetchSongDetails(ids: [Int]) async throws -> [[String: Any]] {
+        guard !ids.isEmpty else { return [] }
+        var all: [[String: Any]] = []
+        for chunkStart in stride(from: 0, to: ids.count, by: 100) {
+            let chunk = Array(ids[chunkStart..<min(chunkStart + 100, ids.count)])
+            let res  = try await post(path: "/v3/song/detail",
+                                      body: ["c": chunk.map { "[\($0)]" }.joined(separator: ",")])
+            if let songs = res["songs"] as? [[String: Any]] {
+                all.append(contentsOf: songs)
+            }
+        }
+        return all
+    }
+
+    // MARK: - 播放地址（weapi + /api 备用 + http→https 修正）
 
     func fetchSongURL(id: Int) async throws -> URL? {
+        // 1) weapi 码率降级
         for br in [320000, 192000, 128000, 0] {
             let res = try await post(path: "/song/enhance/player/url",
                                      body: ["ids": [id], "br": br])
-            guard
-                let data   = res["data"] as? [[String: Any]],
-                let entry  = data.first,
-                let urlStr = entry["url"] as? String, !urlStr.isEmpty,
-                let url    = URL(string: urlStr)
-            else { continue }
-            return url
+            if let url = Self.pickURL(res) { return url }
+        }
+        // 2) /api 直连备用
+        for br in ["999000", "320000", "128000"] {
+            let res = try await getPlain(path: "/song/url",
+                                        query: ["id": String(id), "br": br])
+            if let url = Self.pickURL(res) { return url }
         }
         return nil
+    }
+
+    private static func pickURL(_ res: [String: Any]) -> URL? {
+        guard let data = res["data"] as? [[String: Any]],
+              let entry = data.first else { return nil }
+        guard let urlStr = entry["url"] as? String, !urlStr.isEmpty else { return nil }
+        // iOS ATS 默认拦截 http 音源，统一升 https
+        let fixed = urlStr.hasPrefix("http://") ? "https" + urlStr.dropFirst(4) : urlStr
+        return URL(string: fixed)
     }
 }
