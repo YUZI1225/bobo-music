@@ -81,17 +81,19 @@ struct AlbumCarouselView: View {
     private var pos: CGFloat { isDragging ? dragPos : CGFloat(center) }
 
     private var visible: ClosedRange<Int> {
+        guard !albums.isEmpty else { return 0...0 }
         let lo = max(0, Int(floor(pos)) - 3)
         let hi = min(albums.count - 1, Int(ceil(pos)) + 3)
         return lo...max(lo, hi)
     }
 
     var body: some View {
-        if albums.isEmpty { Color.clear; return }
         GeometryReader { geo in
             ZStack {
-                ForEach(visible, id: \.self) { i in
-                    card(at: i, in: geo)
+                if !albums.isEmpty {
+                    ForEach(visible, id: \.self) { i in
+                        card(at: i, in: geo)
+                    }
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
@@ -122,12 +124,12 @@ struct AlbumCarouselView: View {
 
     @ViewBuilder
     private func card(at i: Int, in geo: GeometryProxy) -> some View {
-        let frac     = CGFloat(i) - pos
-        let angle    = -atan(frac * 1.9) * 180 / .pi
-        let scale    = max(0.5, 1 - abs(frac) * 0.16)
-        let alpha    = max(0.2, 1 - max(0, abs(frac) - 1) * 0.32)
-        let centered = max(0, 1 - abs(frac))
-        let album    = albums[i]
+        let frac      = CGFloat(i) - pos
+        let angle     = -atan(frac * 1.9) * 180 / .pi
+        let scale     = max(0.5, 1 - abs(frac) * 0.16)
+        let alpha     = max(0.2, 1 - max(0, abs(frac) - 1) * 0.32)
+        let centered  = max(0, 1 - abs(frac))
+        let album     = albums[i]
         let isNowPlaying = store.currentSong?.albumId == album.id
 
         Cover(key: album.coverUrl)
@@ -201,9 +203,9 @@ struct AlbumCarouselView: View {
                 dragPos = raw
             }
             .onEnded { v in
-                let raw    = CGFloat(center) - v.translation.width / ptPerCard
-                let fling  = CGFloat(v.velocity.width / ptPerCard) * 0.12
-                let target = Int((raw - fling).rounded())
+                let raw     = CGFloat(center) - v.translation.width / ptPerCard
+                let fling   = CGFloat(v.velocity.width / ptPerCard) * 0.12
+                let target  = Int((raw - fling).rounded())
                 let clamped = min(max(target, 0), albums.count - 1)
                 selection.selectionChanged()
                 withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
