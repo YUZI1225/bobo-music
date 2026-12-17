@@ -109,7 +109,11 @@ struct ContentView: View {
 
     private func preloadNext() {
         guard let cur = store.currentSong, let next = store.nextSongAfter(cur) else { return }
-        Task { await AudioPlayer.shared.preload(url: next.id) }
+        Task {
+            if let url = await AudioPlayer.shared.address(for: next.id) {
+                AudioPlayer.shared.preload(url: url)
+            }
+        }
     }
 }
 
