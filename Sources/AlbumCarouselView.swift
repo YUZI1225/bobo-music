@@ -141,9 +141,11 @@ struct AlbumCarouselView: View {
         max(0.92, 1.0 - abs(frac) * 0.025)
     }
 
-    /// atan curve: ±1 ≈ 61°, ±2 ≈ 74°, ±3 ≈ 80° — natural bookshelf fan
+    /// Cards lean INWARD toward center (like books toppled toward the shelf spine).
+    /// Left cards (frac < 0) get positive rotation → right edge forward → lean right.
+    /// Right cards (frac > 0) get negative rotation → left edge forward → lean left.
     private func continuousRotation(_ frac: CGFloat) -> Double {
-        atan(Double(frac) * 1.8) * (180.0 / .pi)
+        -atan(Double(frac) * 1.8) * (180.0 / .pi)
     }
 
     // MARK: - Pre-fetch
@@ -166,7 +168,11 @@ struct AlbumCarouselView: View {
         let songId = song.id
         Task {
             if let url = try? await NeteaseAPI.shared.fetchSongURL(id: songId) {
-                await MainActor.run { prefetchedURLs[songId] = url }
+                await MainActor.run {
+                    prefetchedURLs[songId] = url
+                    // Start silent pre-buffer so playback is instant
+                    AudioPlayer.shared.preload(url: url)
+                }
             }
         }
     }
@@ -180,8 +186,8 @@ struct AlbumCarouselView: View {
         store.currentSong = song
         Task {
             do {
-                // Use pre-fetched URL for instant playback
                 if let cached = prefetchedURLs[song.id] {
+                    // AudioPlayer already has this buffered — instant start
                     await MainActor.run { AudioPlayer.shared.play(url: cached) }
                     return
                 }
@@ -207,7 +213,6 @@ struct AlbumCardView: View {
 
     var body: some View {
         ZStack {
-            // Square album art fills the upper portion
             AsyncImage(url: URL(string: album.coverUrl)) { phase in
                 switch phase {
                 case .success(let image):
@@ -232,8 +237,7 @@ struct AlbumCardView: View {
                     .frame(width: width, height: height)
                 }
             }
-
-            // Dark fade for the bottom text area
+            // Dark fade covering the bottom text area
             LinearGradient(
                 colors: [.clear, Color.black.opacity(0.88)],
                 startPoint: UnitPoint(x: 0.5, y: width / height - 0.08),
