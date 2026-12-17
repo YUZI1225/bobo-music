@@ -1,5 +1,7 @@
 import Foundation
 import CommonCrypto
+import CoreImage
+import UIKit
 
 enum APIError: Error, LocalizedError {
     case failed(String)
@@ -14,7 +16,6 @@ final class NeteaseAPI {
 
     private let session: URLSession
 
-    // weapi 固定加密常量
     private let nonce     = "0CoJUm6Qyw8W8jud"
     private let secKey    = "TA3YiYCfY2dDJQgg"
     private let aesIV     = "0102030405060708"
@@ -92,7 +93,15 @@ final class NeteaseAPI {
             .first(where: { $0.name == "__csrf" })?.value ?? ""
     }
 
-    func post(path: String, body: [String: Any]) async throws -> [String: Any] {
+    private func describe(_ res: [String: Any]) -> String {
+        guard
+            let data = try? JSONSerialization.data(withJSONObject: res),
+            let s   = String(data: data, encoding: .utf8)
+        else { return "响应无法序列化" }
+        return String(s.prefix(180))
+    }
+
+    private func post(path: String, body: [String: Any]) async throws -> [String: Any] {
         let url = URL(string: "https://music.163.com/weapi\(path)?csrf_token=\(csrfToken())")!
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
@@ -117,6 +126,81 @@ final class NeteaseAPI {
         return json
     }
 
+    /// 不加密的 /api 直连备用通道
+    private func postPlain(path: String, body: [String: Any]) async throws -> [String: Any] {
+        let url = URL(string: "https://music.163.com/api\(path)")!
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        req.setValue("https://music.163.com",             forHTTPHeaderField: "Referer")
+        req.setValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+                     forHTTPHeaderField: "User-Agent")
+
+        let form = body.map { key, value -> String in
+            let v = value as? String ?? "\(value)"
+            return "\(key)=\(v.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? v)"
+        }.joined(separator: "&")
+        req.httpBody = form.data(using: .utf8)
+
+        let (data, _) = try await session.data(for: req)
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            let raw = String((String(data: data, encoding: .utf8) ?? "(空)").prefix(120))
+            throw APIError.failed("api通道无法解析响应: \(raw)")
+        }
+        return json
+    }
+
+    // MARK: - 二维码登录
+
+    func fetchQRKey() async throws -> String {
+        var res = try await post(path: "/login/qr/key", body: ["type": 1])
+        if let data = res["data"] as? [String: Any],
+           let key = data["unikey"] as? String, !key.isEmpty {
+            return key
+        }
+        res = try await postPlain(path: "/login/qr/key", body: ["type": 1])
+        if let data = res["data"] as? [String: Any],
+           let key = data["unikey"] as? String, !key.isEmpty {
+            return key
+        }
+        let code = res["code"] as? Int ?? -1
+        throw APIError.failed("Key失败 code=\(code) \(describe(res))")
+    }
+
+    func fetchQRImage(key: String) throws -> Data {
+        let qrString = "https://music.163.com/login?codekey=\(key)"
+        guard
+            let filter = CIFilter(name: "CIQRCodeGenerator"),
+            let inputData = qrString.data(using: .utf8)
+        else { throw APIError.failed("设备不支持二维码生成") }
+
+        filter.setValue(inputData, forKey: "inputMessage")
+        filter.setValue("M",       forKey: "inputCorrectionLevel")
+
+        guard let ciImage = filter.outputImage else {
+            throw APIError.failed("二维码生成失败")
+        }
+        let scaled  = ciImage.transformed(by: CGAffineTransform(scaleX: 12, y: 12))
+        let context = CIContext(options: [.useSoftwareRenderer: false])
+        guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else {
+            throw APIError.failed("二维码渲染失败")
+        }
+        guard let pngData = UIImage(cgImage: cgImage).pngData() else {
+            throw APIError.failed("二维码编码失败")
+        }
+        return pngData
+    }
+
+    /// 返回: 800=过期, 801=等待扫码, 802=已扫待确认, 803=登录成功
+    func checkQRStatus(key: String) async throws -> Int {
+        var res = try await post(path: "/login/qr/check",
+                                 body: ["key": key, "type": 1])
+        if let code = res["code"] as? Int, code > 0 { return code }
+        res = try await postPlain(path: "/login/qr/check",
+                                  body: ["key": key, "type": 1])
+        return res["code"] as? Int ?? 0
+    }
+
     // MARK: - 用户信息
 
     func fetchCurrentUser() async throws -> (uid: Int, name: String) {
@@ -131,7 +215,7 @@ final class NeteaseAPI {
         return (uid, name)
     }
 
-    // MARK: - 状态查询
+    // MARK: - 状态
 
     var savedUID: Int? {
         let v = UserDefaults.standard.integer(forKey: "netease_uid")
@@ -176,7 +260,7 @@ final class NeteaseAPI {
         }
     }
 
-    // MARK: - 获取播放地址（320k → 192k → 128k → 任意码率降级）
+    // MARK: - 播放地址（320k → 192k → 128k → 任意码率降级）
 
     func fetchSongURL(id: Int) async throws -> URL? {
         for br in [320000, 192000, 128000, 0] {
