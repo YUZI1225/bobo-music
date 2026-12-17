@@ -4,15 +4,48 @@ struct ContentView: View {
     @EnvironmentObject var store: AppStore
     @State private var showLogin = false
 
+    init() {
+        // Larger image cache to avoid cover reload flicker
+        URLCache.shared = URLCache(
+            memoryCapacity: 60 * 1024 * 1024,
+            diskCapacity: 300 * 1024 * 1024
+        )
+    }
+
     var body: some View {
         ZStack {
+            // Layer 1: solid dark base
+            Color.black.ignoresSafeArea()
+
+            // Layer 2: blurred album art — shifts with currently playing song
+            if let song = store.currentSong {
+                AsyncImage(url: URL(string: song.albumCoverUrl)) { phase in
+                    if let image = phase.image {
+                        image
+                            .resizable()
+                            .scaledToFill()
+                            .blur(radius: 80, opaque: true)
+                            .saturation(0.75)
+                            .brightness(-0.15)
+                            .opacity(0.45)
+                            .ignoresSafeArea()
+                            .clipped()
+                            .transition(.opacity.animation(.easeInOut(duration: 1.0)))
+                    }
+                }
+                .id(song.albumId)
+                .ignoresSafeArea()
+            }
+
+            // Layer 3: dark vignette to keep text readable
             LinearGradient(
-                colors: [Color(red: 0.08, green: 0.06, blue: 0.12), .black],
+                colors: [Color.black.opacity(0.55), Color.black.opacity(0.80)],
                 startPoint: .top,
                 endPoint: .bottom
             )
             .ignoresSafeArea()
 
+            // Layer 4: content
             VStack(spacing: 0) {
                 HStack {
                     Text("BOBO MUSIC")
@@ -38,7 +71,7 @@ struct ContentView: View {
                         Image(systemName: store.isLoading ? "arrow.triangle.2.circlepath" : "music.note.list")
                             .font(.system(size: 46))
                             .foregroundColor(.white.opacity(0.25))
-                        Text(store.isLoading ? "正在加载…" : (store.isLoggedIn ? "喜欢的音乐里还没有专辑" : "点右上角登录网易云音乐"))
+                        Text(store.isLoading ? "正在加载\u{2026}" : (store.isLoggedIn ? "喜欢的音乐里还没有专辑" : "点右上角登录网易云音乐"))
                             .font(.system(size: 15))
                             .foregroundColor(.white.opacity(0.55))
                         if !store.errorText.isEmpty {
@@ -93,6 +126,11 @@ struct ContentView: View {
                     store.songs = songs
                     store.albums = list
                     store.isLoading = false
+                    // Warm the image cache for the first batch of albums
+                    for album in list.prefix(10) {
+                        guard let url = URL(string: album.coverUrl) else { continue }
+                        URLSession.shared.dataTask(with: url).resume()
+                    }
                 }
             } catch {
                 await MainActor.run {

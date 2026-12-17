@@ -5,9 +5,11 @@ struct AlbumCarouselView: View {
     @EnvironmentObject var store: AppStore
     @State private var index = 0
     @State private var scrollPos: CGFloat = 0
+    @State private var prefetchedURLs: [Int: URL] = [:] // songId → play URL
 
-    private let card: CGFloat = 290
-    private let step: CGFloat = 142
+    private let cardW: CGFloat = 280
+    private let cardH: CGFloat = 370
+    private let step:  CGFloat = 100
 
     var body: some View {
         GeometryReader { geo in
@@ -17,22 +19,22 @@ struct AlbumCarouselView: View {
                     let isNowPlaying = store.currentSong?.albumId == albums[i].id
 
                     ZStack(alignment: .bottom) {
-                        AlbumCardView(album: albums[i], size: card)
+                        AlbumCardView(album: albums[i], width: cardW, height: cardH)
 
-                        // Overlay: album name + artist, fades as card rotates away
+                        // Overlay fades in as card nears center
                         if abs(frac) < 1.0 {
-                            let overlayOpacity = Double(max(0, 1.0 - abs(frac)))
+                            let op = Double(max(0, 1.0 - abs(frac)))
 
                             LinearGradient(
-                                colors: [.clear, .black.opacity(0.7)],
-                                startPoint: UnitPoint(x: 0.5, y: 0.35),
+                                colors: [.clear, .black.opacity(0.80)],
+                                startPoint: UnitPoint(x: 0.5, y: 0.55),
                                 endPoint: .bottom
                             )
                             .clipShape(RoundedRectangle(cornerRadius: 8))
-                            .frame(width: card, height: card)
-                            .opacity(overlayOpacity)
+                            .frame(width: cardW, height: cardH)
+                            .opacity(op)
 
-                            VStack(spacing: 4) {
+                            VStack(spacing: 5) {
                                 if isNowPlaying {
                                     HStack(spacing: 4) {
                                         Image(systemName: "music.note")
@@ -49,23 +51,23 @@ struct AlbumCarouselView: View {
                                     .font(.system(size: 15, weight: .bold))
                                     .foregroundColor(.white)
                                     .lineLimit(1)
-                                    .shadow(radius: 4)
+                                    .shadow(radius: 3)
                                 Text(albums[i].artist)
                                     .font(.system(size: 12))
-                                    .foregroundColor(.white.opacity(0.72))
+                                    .foregroundColor(.white.opacity(0.70))
                                     .lineLimit(1)
                             }
                             .padding(.horizontal, 14)
-                            .padding(.bottom, 16)
-                            .frame(width: card, alignment: .bottom)
-                            .opacity(overlayOpacity)
+                            .padding(.bottom, 18)
+                            .frame(width: cardW, alignment: .bottom)
+                            .opacity(op)
                         }
                     }
                     .scaleEffect(continuousScale(frac))
                     .rotation3DEffect(
                         .degrees(continuousRotation(frac)),
                         axis: (x: 0, y: 1, z: 0),
-                        perspective: 0.4
+                        perspective: 0.35
                     )
                     .offset(x: frac * step)
                     .zIndex(i == index ? 20 : Double(10 - abs(i - index)))
@@ -86,14 +88,11 @@ struct AlbumCarouselView: View {
             .gesture(
                 DragGesture(minimumDistance: 10)
                     .onChanged { v in
-                        // Cards track the finger continuously — no withAnimation needed
                         let raw = CGFloat(index) - v.translation.width / step
                         scrollPos = max(-0.3, min(CGFloat(albums.count - 1) + 0.3, raw))
                     }
                     .onEnded { v in
-                        // Target = where scrollPos landed (rounded), so multi-card drags work
                         var target = Int(scrollPos.rounded())
-                        // Velocity nudge: a fast flick adds one more step
                         let velocity = v.predictedEndTranslation.width - v.translation.width
                         if velocity < -80 { target += 1 }
                         else if velocity > 80 { target -= 1 }
@@ -108,7 +107,10 @@ struct AlbumCarouselView: View {
         .onChange(of: albums.count) { n in
             if index >= n { index = 0; scrollPos = 0 }
         }
-        // Auto-scroll to whatever album is now playing
+        .onChange(of: index) { i in
+            prefetchImages(around: i)
+            prefetchPlayURL(at: i)
+        }
         .onChange(of: store.currentSong?.albumId) { albumId in
             guard let albumId = albumId,
                   let i = albums.firstIndex(where: { $0.id == albumId }),
@@ -118,22 +120,58 @@ struct AlbumCarouselView: View {
                 scrollPos = CGFloat(i)
             }
         }
+        .onAppear {
+            prefetchImages(around: 0)
+            prefetchPlayURL(at: 0)
+        }
     }
+
+    // MARK: - Indices
 
     private var visibleIndices: [Int] {
         guard !albums.isEmpty else { return [] }
-        let lo = max(0, Int(floor(scrollPos)) - 3)
-        let hi = min(albums.count - 1, Int(ceil(scrollPos)) + 3)
+        let lo = max(0, Int(floor(scrollPos)) - 4)
+        let hi = min(albums.count - 1, Int(ceil(scrollPos)) + 4)
         return Array(lo...hi)
     }
 
+    // MARK: - Transforms
+
     private func continuousScale(_ frac: CGFloat) -> CGFloat {
-        max(0.86, 1.0 - abs(frac) * 0.05)
+        max(0.92, 1.0 - abs(frac) * 0.025)
     }
 
+    /// atan curve: ±1 ≈ 61°, ±2 ≈ 74°, ±3 ≈ 80° — natural bookshelf fan
     private func continuousRotation(_ frac: CGFloat) -> Double {
-        max(-76, min(76, Double(frac) * 55.0))
+        atan(Double(frac) * 1.8) * (180.0 / .pi)
     }
+
+    // MARK: - Pre-fetch
+
+    private func prefetchImages(around i: Int) {
+        let lo = max(0, i - 4)
+        let hi = min(albums.count - 1, i + 4)
+        guard lo <= hi else { return }
+        for idx in lo...hi {
+            guard let url = URL(string: albums[idx].coverUrl) else { continue }
+            URLSession.shared.dataTask(with: url).resume()
+        }
+    }
+
+    private func prefetchPlayURL(at i: Int) {
+        guard i < albums.count else { return }
+        let album = albums[i]
+        guard let song = store.songsForAlbum(id: album.id).first,
+              prefetchedURLs[song.id] == nil else { return }
+        let songId = song.id
+        Task {
+            if let url = try? await NeteaseAPI.shared.fetchSongURL(id: songId) {
+                await MainActor.run { prefetchedURLs[songId] = url }
+            }
+        }
+    }
+
+    // MARK: - Playback
 
     private func playCurrent() {
         guard index < albums.count else { return }
@@ -142,8 +180,16 @@ struct AlbumCarouselView: View {
         store.currentSong = song
         Task {
             do {
+                // Use pre-fetched URL for instant playback
+                if let cached = prefetchedURLs[song.id] {
+                    await MainActor.run { AudioPlayer.shared.play(url: cached) }
+                    return
+                }
                 if let url = try await NeteaseAPI.shared.fetchSongURL(id: song.id) {
-                    await MainActor.run { AudioPlayer.shared.play(url: url) }
+                    await MainActor.run {
+                        prefetchedURLs[song.id] = url
+                        AudioPlayer.shared.play(url: url)
+                    }
                 }
             } catch {
                 await MainActor.run { store.errorText = "播放失败：\(error.localizedDescription)" }
@@ -152,26 +198,51 @@ struct AlbumCarouselView: View {
     }
 }
 
+// MARK: - Card View
+
 struct AlbumCardView: View {
     let album: NeteaseAlbum
-    var size: CGFloat = 290
+    var width: CGFloat = 280
+    var height: CGFloat = 370
 
     var body: some View {
-        AsyncImage(url: URL(string: album.coverUrl)) { phase in
-            if let image = phase.image {
-                image.resizable().scaledToFill()
-            } else {
-                ZStack {
-                    Color.white.opacity(0.07)
-                    Image(systemName: "music.note")
-                        .font(.system(size: 52))
-                        .foregroundColor(.white.opacity(0.2))
+        ZStack {
+            // Square album art fills the upper portion
+            AsyncImage(url: URL(string: album.coverUrl)) { phase in
+                switch phase {
+                case .success(let image):
+                    image.resizable().scaledToFill()
+                        .frame(width: width, height: width)
+                        .clipped()
+                        .frame(width: width, height: height, alignment: .top)
+                case .failure:
+                    ZStack {
+                        Color(white: 0.1)
+                        Image(systemName: "music.note")
+                            .font(.system(size: 46))
+                            .foregroundColor(.white.opacity(0.18))
+                    }
+                    .frame(width: width, height: height)
+                @unknown default:
+                    ZStack {
+                        Color(white: 0.08)
+                        ProgressView()
+                            .tint(.white.opacity(0.25))
+                    }
+                    .frame(width: width, height: height)
                 }
             }
+
+            // Dark fade for the bottom text area
+            LinearGradient(
+                colors: [.clear, Color.black.opacity(0.88)],
+                startPoint: UnitPoint(x: 0.5, y: width / height - 0.08),
+                endPoint: .bottom
+            )
+            .frame(width: width, height: height)
         }
-        .frame(width: size, height: size)
-        .clipped()
+        .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: 8))
-        .shadow(color: .black.opacity(0.75), radius: 28, x: 0, y: 18)
+        .shadow(color: .black.opacity(0.75), radius: 24, x: 0, y: 16)
     }
 }
