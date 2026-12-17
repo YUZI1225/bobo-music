@@ -1,81 +1,108 @@
 import AVFoundation
 import Combine
 
+@MainActor
 final class AudioPlayer: ObservableObject {
     static let shared = AudioPlayer()
+
+    @Published private(set) var isPlaying = false
+
     private var player: AVPlayer?
-    private var ready: AVPlayer?
-    private var readyURL: URL?
-    private var endObserver: NSObjectProtocol?
-    @Published var isPlaying = false
-    @MainActor private var urls: [Int: (URL, Date)] = [:]
-    @MainActor private var jobs: [Int: Task<URL?, Error>] = [:]
+    private var endToken: NSObjectProtocol?
+    private var urls: [Int: URL] = [:]
+    private var stamps: [Int: Date] = [:]
+    private var inflight: [Int: Task<URL?, Never>] = [:]
+
     var onTrackEnded: (() -> Void)?
 
     private init() {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
     }
 
-    @MainActor func address(_ id: Int) async throws -> URL? {
-        if let (url, date) = urls[id], Date().timeIntervalSince(date) < 300 { return url }
-        if let job = jobs[id] { return try await job.value }
-        let job = Task { try await NeteaseAPI.shared.fetchSongURL(id: id) }
-        jobs[id] = job
-        defer { jobs[id] = nil }
-        let url = try await job.value
-        if let url = url {
-            if urls.count >= 160 { urls.removeAll() }
-            urls[id] = (url, Date())
+    // MARK: - 播放地址缓存（同一首歌一小时内直接命中，不再等网络）
+
+    func address(for id: Int) async -> URL? {
+        if let hit = urls[id], Date().timeIntervalSince(stamps[id] ?? .distantPast) < 3600 {
+            return hit
         }
+        if let job = inflight[id] { return await job.value }
+        let job = Task<URL?, Never> {
+            guard let url = try? await NeteaseAPI.shared.fetchSongURL(id: id) else { return nil }
+            self.remember(id: id, url: url)
+            return url
+        }
+        inflight[id] = job
+        let url = await job.value
+        inflight[id] = nil
         return url
     }
 
-    private func makePlayer(_ url: URL) -> AVPlayer {
-        let item = AVPlayerItem(url: url)
-        item.preferredForwardBufferDuration = 12
-        return AVPlayer(playerItem: item)
+    private func remember(id: Int, url: URL) {
+        urls[id] = url
+        stamps[id] = Date()
+        if urls.count > 400 {
+            urls.removeAll(keepCapacity: true)
+            stamps.removeAll(keepCapacity: true)
+        }
     }
-    func preload(url: URL) {
-        guard url != readyURL || ready?.status == .failed else { return }
-        clearPreload()
-        readyURL = url
-        let p = makePlayer(url)
-        ready = p
-        p.preroll(atRate: 1) { _ in }
+
+    func warmAddress(_ ids: [Int]) {
+        for id in ids where urls[id] == nil && inflight[id] == nil {
+            Task { _ = await address(for: id) }
+        }
     }
-    func clearPreload() {
-        ready?.cancelPendingPrerolls()
-        ready = nil
-        readyURL = nil
-    }
+
+    // MARK: - 播放控制
+
     func play(url: URL) {
-        let next: AVPlayer
-        if readyURL == url, let p = ready, p.status != .failed, p.currentItem?.status != .failed { next = p }
-        else { next = makePlayer(url) }
-        clearPreload()
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
+        let target = AVPlayer(playerItem: AVPlayerItem(url: url))
+        player = target
+        attachEndObserver(to: target.currentItem)
+        target.play()
+        isPlaying = true
+    }
+
+    func pause() {
         player?.pause()
-        try? AVAudioSession.sharedInstance().setActive(true)
-        player = next
-        if let item = next.currentItem {
-            endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+        isPlaying = false
+    }
+
+    func resume() {
+        player?.play()
+        isPlaying = true
+    }
+
+    func toggle() {
+        if isPlaying { pause() } else { resume() }
+    }
+
+    func stop() {
+        player?.pause()
+        player = nil
+        clearEndObserver()
+        isPlaying = false
+    }
+
+    // MARK: - 自动连播
+
+    private func attachEndObserver(to item: AVPlayerItem?) {
+        clearEndObserver()
+        endToken = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
                 self?.isPlaying = false
                 self?.onTrackEnded?()
             }
         }
-        next.playImmediately(atRate: 1)
-        isPlaying = true
     }
-    func toggle() {
-        guard let p = player else { return }
-        if isPlaying { p.pause() } else { p.play() }
-        isPlaying.toggle()
-    }
-    func stop() {
-        clearPreload()
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
-        player?.pause()
-        player = nil
-        isPlaying = false
+
+    private func clearEndObserver() {
+        if let t = endToken {
+            NotificationCenter.default.removeObserver(t)
+            endToken = nil
+        }
     }
 }
