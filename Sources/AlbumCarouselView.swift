@@ -5,30 +5,26 @@ struct AlbumCarouselView: View {
     @EnvironmentObject var store: AppStore
     @State private var index = 0
 
-    private let card: CGFloat = 230
+    private let card: CGFloat = 290
 
     var body: some View {
         GeometryReader { geo in
             ZStack {
                 ForEach(visibleIndices, id: \.self) { i in
                     let offset = i - index
-                    AlbumCardView(album: albums[i])
-                        .frame(width: card, height: card)
+                    AlbumCardView(album: albums[i], size: card)
                         .scaleEffect(scale(offset))
                         .rotation3DEffect(
                             .degrees(rotation(offset)),
                             axis: (x: 0, y: 1, z: 0),
-                            perspective: 0.45
+                            perspective: 0.4
                         )
                         .offset(x: xOffset(offset, width: geo.size.width))
                         .zIndex(Double(20 - abs(offset)))
                         .onTapGesture {
-                            withAnimation(.spring(response: 0.4, dampingFraction: 0.82)) {
-                                if offset == 0 {
-                                    playCurrent()
-                                } else {
-                                    index = i
-                                }
+                            withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) {
+                                if offset == 0 { playCurrent() }
+                                else { index = i }
                             }
                         }
                 }
@@ -37,40 +33,38 @@ struct AlbumCarouselView: View {
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 20)
-                    .onEnded { value in
-                        withAnimation(.spring(response: 0.4, dampingFraction: 0.82)) {
-                            if value.translation.width < -50 {
-                                index = min(index + 1, albums.count - 1)
-                            } else if value.translation.width > 50 {
-                                index = max(index - 1, 0)
-                            }
+                    .onEnded { v in
+                        withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) {
+                            if v.translation.width < -50 { index = min(index + 1, albums.count - 1) }
+                            else if v.translation.width > 50 { index = max(index - 1, 0) }
                         }
                     }
             )
         }
-        .onChange(of: albums.count) { count in
-            if index >= count { index = 0 }
-        }
+        .onChange(of: albums.count) { n in if index >= n { index = 0 } }
     }
 
     private var visibleIndices: [Int] {
         guard !albums.isEmpty else { return [] }
-        let lo = max(0, index - 2)
-        let hi = min(albums.count - 1, index + 2)
-        return Array(lo...hi)
+        return Array(max(0, index - 3) ... min(albums.count - 1, index + 3))
     }
 
+    // scale: center full size, sides shrink gently
     private func scale(_ offset: Int) -> CGFloat {
-        max(0.7, 1.0 - CGFloat(abs(offset)) * 0.12)
+        let s: [CGFloat] = [1.0, 0.95, 0.90, 0.86]
+        return s[min(abs(offset), 3)]
     }
 
+    // rotation: 55° for ±1, 68° for ±2, 76° for ±3
     private func rotation(_ offset: Int) -> Double {
-        Double(max(-2, min(2, offset))) * 38.0
+        let a: [Double] = [0, 55, 68, 76]
+        let i = min(abs(offset), 3)
+        return Double(offset >= 0 ? 1 : -1) * a[i]
     }
 
+    // step ~140 pt: ±1 cards peek out clearly, ±2 cards barely visible at edges
     private func xOffset(_ offset: Int, width: CGFloat) -> CGFloat {
-        let step = min(width * 0.34, 150)
-        return CGFloat(offset) * step
+        CGFloat(offset) * min(width * 0.33, 142)
     }
 
     private func playCurrent() {
@@ -92,41 +86,24 @@ struct AlbumCarouselView: View {
 
 struct AlbumCardView: View {
     let album: NeteaseAlbum
+    var size: CGFloat = 290
 
     var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            AsyncImage(url: URL(string: album.coverUrl)) { phase in
-                if let image = phase.image {
-                    image.resizable().scaledToFill()
-                } else {
-                    ZStack {
-                        Color.white.opacity(0.08)
-                        Image(systemName: "music.note")
-                            .font(.system(size: 54))
-                            .foregroundColor(.white.opacity(0.25))
-                    }
+        AsyncImage(url: URL(string: album.coverUrl)) { phase in
+            if let image = phase.image {
+                image.resizable().scaledToFill()
+            } else {
+                ZStack {
+                    Color.white.opacity(0.07)
+                    Image(systemName: "music.note")
+                        .font(.system(size: 52))
+                        .foregroundColor(.white.opacity(0.2))
                 }
             }
-            .frame(width: 230, height: 230)
-            .clipped()
-
-            LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .center, endPoint: .bottom)
-                .frame(width: 230, height: 230)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(album.name)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(.white)
-                    .lineLimit(1)
-                Text(album.artist)
-                    .font(.system(size: 11))
-                    .foregroundColor(.white.opacity(0.75))
-                    .lineLimit(1)
-            }
-            .padding(10)
         }
-        .frame(width: 230, height: 230)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .shadow(color: .black.opacity(0.55), radius: 18, x: 0, y: 10)
+        .frame(width: size, height: size)
+        .clipped()
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .shadow(color: .black.opacity(0.75), radius: 28, x: 0, y: 18)
     }
 }
