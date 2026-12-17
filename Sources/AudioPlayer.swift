@@ -8,6 +8,8 @@ final class AudioPlayer: ObservableObject {
     @Published private(set) var isPlaying = false
 
     private var player: AVPlayer?
+    private var ready: AVPlayer?
+    private var readyURL: URL?
     private var endToken: NSObjectProtocol?
     private var urls: [Int: URL] = [:]
     private var stamps: [Int: Date] = [:]
@@ -18,7 +20,7 @@ final class AudioPlayer: ObservableObject {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
     }
 
-    // MARK: - 播放地址缓存（同一首歌一小时内直接命中）
+    // MARK: - 播放地址缓存（一小时内直接命中）
 
     func address(for id: Int) async -> URL? {
         if let hit = urls[id],
@@ -53,15 +55,44 @@ final class AudioPlayer: ObservableObject {
         }
     }
 
+    // MARK: - 预加载
+
+    func preload(url: URL) {
+        guard url != readyURL || ready?.status == .failed else { return }
+        clearPreload()
+        readyURL = url
+        let p = makePlayer(url)
+        ready = p
+        p.preroll(atRate: 1) { _ in }
+    }
+
+    func clearPreload() {
+        ready?.cancelPendingPrerolls()
+        ready = nil
+        readyURL = nil
+    }
+
+    private func makePlayer(_ url: URL) -> AVPlayer {
+        let item = AVPlayerItem(url: url)
+        item.preferredForwardBufferDuration = 4
+        return AVPlayer(playerItem: item)
+    }
+
     // MARK: - 播放控制
 
     func play(url: URL) {
+        let next: AVPlayer
+        if readyURL == url, let p = ready, p.status != .failed, p.currentItem?.status != .failed {
+            next = p
+        } else {
+            next = makePlayer(url)
+        }
+        clearPreload()
+        player?.pause()
         try? AVAudioSession.sharedInstance().setActive(true)
-        let item   = AVPlayerItem(url: url)
-        let target = AVPlayer(playerItem: item)
-        player = target
-        attachEndObserver(to: item)
-        target.play()
+        player = next
+        attachEndObserver(to: next.currentItem!)
+        next.playImmediately(atRate: 1)
         isPlaying = true
     }
 
@@ -81,6 +112,7 @@ final class AudioPlayer: ObservableObject {
     }
 
     func stop() {
+        clearPreload()
         player?.pause()
         player = nil
         clearEndObserver()
