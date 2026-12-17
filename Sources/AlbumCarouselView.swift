@@ -1,252 +1,168 @@
 import SwiftUI
+import UIKit
+import ImageIO
 
-struct AlbumCarouselView: View {
-    let albums: [NeteaseAlbum]
-    @EnvironmentObject var store: AppStore
-    @State private var index = 0
-    @State private var scrollPos: CGFloat = 0
-    @State private var prefetchedURLs: [Int: URL] = [:] // songId → play URL
+private actor Artwork {
+    static let shared = Artwork()
+    nonisolated static let images: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 80 * 1024 * 1024
+        return cache
+    }()
+    private var jobs: [String: Task<UIImage?, Never>] = [:]
+    private let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.urlCache = URLCache(memoryCapacity: 12 << 20, diskCapacity: 300 << 20, diskPath: "covers")
+        config.httpMaximumConnectionsPerHost = 5
+        return URLSession(configuration: config)
+    }()
 
-    private let cardW: CGFloat = 280
-    private let cardH: CGFloat = 370
-    private let step:  CGFloat = 100
+    func load(_ key: String) async -> UIImage? {
+        if let image = Self.images.object(forKey: key as NSString) { return image }
+        if let job = jobs[key] { return await job.value }
+        guard let url = URL(string: key) else { return nil }
+        let job = Task.detached(priority: .utility) { [session] () -> UIImage? in
+            let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 15)
+            guard let (data, response) = try? await session.data(for: request),
+                  let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+            let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 640, kCGImageSourceShouldCacheImmediately: true, kCGImageSourceCreateThumbnailWithTransform: true]
+            guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else { return nil }
+            return UIImage(cgImage: cg)
+        }
+        jobs[key] = job
+        let image = await job.value
+        jobs[key] = nil
+        if let image = image { Self.images.setObject(image, forKey: key as NSString, cost: Int(image.size.width * image.size.height) * 4) }
+        return image
+    }
+}
 
+struct Cover: View {
+    let key: String
+    @State private var loaded: (String, UIImage)?
     var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                ForEach(visibleIndices, id: \.self) { i in
-                    let frac = CGFloat(i) - scrollPos
-                    let isNowPlaying = store.currentSong?.albumId == albums[i].id
-
-                    ZStack(alignment: .bottom) {
-                        AlbumCardView(album: albums[i], width: cardW, height: cardH)
-
-                        // Overlay fades in as card nears center
-                        if abs(frac) < 1.0 {
-                            let op = Double(max(0, 1.0 - abs(frac)))
-
-                            LinearGradient(
-                                colors: [.clear, .black.opacity(0.80)],
-                                startPoint: UnitPoint(x: 0.5, y: 0.55),
-                                endPoint: .bottom
-                            )
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                            .frame(width: cardW, height: cardH)
-                            .opacity(op)
-
-                            VStack(spacing: 5) {
-                                if isNowPlaying {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "music.note")
-                                            .font(.system(size: 9, weight: .bold))
-                                        Text("正在播放")
-                                            .font(.system(size: 10, weight: .semibold))
-                                    }
-                                    .foregroundColor(.white.opacity(0.95))
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 4)
-                                    .background(Color.white.opacity(0.22), in: Capsule())
-                                }
-                                Text(albums[i].name)
-                                    .font(.system(size: 15, weight: .bold))
-                                    .foregroundColor(.white)
-                                    .lineLimit(1)
-                                    .shadow(radius: 3)
-                                Text(albums[i].artist)
-                                    .font(.system(size: 12))
-                                    .foregroundColor(.white.opacity(0.70))
-                                    .lineLimit(1)
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.bottom, 18)
-                            .frame(width: cardW, alignment: .bottom)
-                            .opacity(op)
-                        }
-                    }
-                    .scaleEffect(continuousScale(frac))
-                    .rotation3DEffect(
-                        .degrees(continuousRotation(frac)),
-                        axis: (x: 0, y: 1, z: 0),
-                        perspective: 0.35
-                    )
-                    .offset(x: frac * step)
-                    .zIndex(i == index ? 20 : Double(10 - abs(i - index)))
-                    .onTapGesture {
-                        if abs(frac) < 0.35 {
-                            playCurrent()
-                        } else {
-                            withAnimation(.interactiveSpring(response: 0.3, dampingFraction: 0.8)) {
-                                index = i
-                                scrollPos = CGFloat(i)
-                            }
-                        }
-                    }
-                }
+        Color(white: 0.09).overlay {
+            if let image = loaded?.0 == key ? loaded?.1 : Artwork.images.object(forKey: key as NSString) {
+                Image(uiImage: image).resizable().scaledToFill()
             }
-            .frame(width: geo.size.width, height: geo.size.height)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 10)
-                    .onChanged { v in
-                        let raw = CGFloat(index) - v.translation.width / step
-                        scrollPos = max(-0.3, min(CGFloat(albums.count - 1) + 0.3, raw))
-                    }
-                    .onEnded { v in
-                        var target = Int(scrollPos.rounded())
-                        let velocity = v.predictedEndTranslation.width - v.translation.width
-                        if velocity < -80 { target += 1 }
-                        else if velocity > 80 { target -= 1 }
-                        target = max(0, min(albums.count - 1, target))
-                        index = target
-                        withAnimation(.interactiveSpring(response: 0.3, dampingFraction: 0.82, blendDuration: 0.1)) {
-                            scrollPos = CGFloat(target)
-                        }
-                    }
-            )
-        }
-        .onChange(of: albums.count) { n in
-            if index >= n { index = 0; scrollPos = 0 }
-        }
-        .onChange(of: index) { i in
-            prefetchImages(around: i)
-            prefetchPlayURL(at: i)
-        }
-        .onChange(of: store.currentSong?.albumId) { albumId in
-            guard let albumId = albumId,
-                  let i = albums.firstIndex(where: { $0.id == albumId }),
-                  i != index else { return }
-            withAnimation(.interactiveSpring(response: 0.4, dampingFraction: 0.82)) {
-                index = i
-                scrollPos = CGFloat(i)
-            }
-        }
-        .onAppear {
-            prefetchImages(around: 0)
-            prefetchPlayURL(at: 0)
-        }
-    }
-
-    // MARK: - Indices
-
-    private var visibleIndices: [Int] {
-        guard !albums.isEmpty else { return [] }
-        let lo = max(0, Int(floor(scrollPos)) - 4)
-        let hi = min(albums.count - 1, Int(ceil(scrollPos)) + 4)
-        return Array(lo...hi)
-    }
-
-    // MARK: - Transforms
-
-    private func continuousScale(_ frac: CGFloat) -> CGFloat {
-        max(0.92, 1.0 - abs(frac) * 0.025)
-    }
-
-    /// Cards lean INWARD toward center (like books toppled toward the shelf spine).
-    /// Left cards (frac < 0) get positive rotation → right edge forward → lean right.
-    /// Right cards (frac > 0) get negative rotation → left edge forward → lean left.
-    private func continuousRotation(_ frac: CGFloat) -> Double {
-        -atan(Double(frac) * 1.8) * (180.0 / .pi)
-    }
-
-    // MARK: - Pre-fetch
-
-    private func prefetchImages(around i: Int) {
-        let lo = max(0, i - 4)
-        let hi = min(albums.count - 1, i + 4)
-        guard lo <= hi else { return }
-        for idx in lo...hi {
-            guard let url = URL(string: albums[idx].coverUrl) else { continue }
-            URLSession.shared.dataTask(with: url).resume()
-        }
-    }
-
-    private func prefetchPlayURL(at i: Int) {
-        guard i < albums.count else { return }
-        let album = albums[i]
-        guard let song = store.songsForAlbum(id: album.id).first,
-              prefetchedURLs[song.id] == nil else { return }
-        let songId = song.id
-        Task {
-            if let url = try? await NeteaseAPI.shared.fetchSongURL(id: songId) {
-                await MainActor.run {
-                    prefetchedURLs[songId] = url
-                    // Start silent pre-buffer so playback is instant
-                    AudioPlayer.shared.preload(url: url)
-                }
-            }
-        }
-    }
-
-    // MARK: - Playback
-
-    private func playCurrent() {
-        guard index < albums.count else { return }
-        let album = albums[index]
-        guard let song = store.songsForAlbum(id: album.id).first else { return }
-        store.currentSong = song
-        Task {
-            do {
-                if let cached = prefetchedURLs[song.id] {
-                    // AudioPlayer already has this buffered — instant start
-                    await MainActor.run { AudioPlayer.shared.play(url: cached) }
-                    return
-                }
-                if let url = try await NeteaseAPI.shared.fetchSongURL(id: song.id) {
-                    await MainActor.run {
-                        prefetchedURLs[song.id] = url
-                        AudioPlayer.shared.play(url: url)
-                    }
-                }
-            } catch {
-                await MainActor.run { store.errorText = "播放失败：\(error.localizedDescription)" }
-            }
+        }.clipped().task(id: key) {
+            let image = await Artwork.shared.load(key)
+            if !Task.isCancelled, let image = image { loaded = (key, image) }
         }
     }
 }
 
-// MARK: - Card View
-
-struct AlbumCardView: View {
-    let album: NeteaseAlbum
-    var width: CGFloat = 280
-    var height: CGFloat = 370
-
-    var body: some View {
-        ZStack {
-            AsyncImage(url: URL(string: album.coverUrl)) { phase in
-                switch phase {
-                case .success(let image):
-                    image.resizable().scaledToFill()
-                        .frame(width: width, height: width)
-                        .clipped()
-                        .frame(width: width, height: height, alignment: .top)
-                case .failure:
-                    ZStack {
-                        Color(white: 0.1)
-                        Image(systemName: "music.note")
-                            .font(.system(size: 46))
-                            .foregroundColor(.white.opacity(0.18))
-                    }
-                    .frame(width: width, height: height)
-                @unknown default:
-                    ZStack {
-                        Color(white: 0.08)
-                        ProgressView()
-                            .tint(.white.opacity(0.25))
-                    }
-                    .frame(width: width, height: height)
-                }
-            }
-            // Dark fade covering the bottom text area
-            LinearGradient(
-                colors: [.clear, Color.black.opacity(0.88)],
-                startPoint: UnitPoint(x: 0.5, y: width / height - 0.08),
-                endPoint: .bottom
-            )
-            .frame(width: width, height: height)
+struct AlbumCarouselView: View {
+    let albums: [NeteaseAlbum]
+    @EnvironmentObject var store: AppStore
+    @State private var position: CGFloat = 0
+    @State private var origin: CGFloat?
+    @State private var feedback = UISelectionFeedbackGenerator()
+    @State private var lastTick = 0.0
+    @State private var request = UUID()
+    private let strideWidth: CGFloat = 56
+    private var center: Int { max(0, min(albums.count - 1, Int(position.rounded()))) }
+    private func clamp(_ p: CGFloat) -> CGFloat { max(0, min(CGFloat(albums.count - 1), p)) }
+    private func tick() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastTick > 0.045 else { return }
+        lastTick = now
+        feedback.selectionChanged()
+        feedback.prepare()
+    }
+    private func settle(_ i: Int) {
+        if i != center { tick() }
+        withAnimation(.interactiveSpring(response: 0.34, dampingFraction: 0.9)) { position = clamp(CGFloat(i)) }
+    }
+    private var drag: some Gesture {
+        DragGesture(minimumDistance: 6).onChanged { value in
+            if origin == nil { origin = position; feedback.prepare() }
+            let next = clamp((origin ?? position) - value.translation.width / strideWidth)
+            if Int(next.rounded()) != center { tick() }
+            position = next
+        }.onEnded { value in
+            let extra = (value.predictedEndTranslation.width - value.translation.width) * 0.65 / strideWidth
+            origin = nil
+            settle(Int(clamp(position - min(10, max(-10, extra))).rounded()))
         }
-        .frame(width: width, height: height)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .shadow(color: .black.opacity(0.75), radius: 24, x: 0, y: 16)
+    }
+    var body: some View {
+        GeometryReader { geo in
+            let size = min(300, geo.size.width * 0.68, geo.size.height * 0.92)
+            let first = max(0, center - 8)
+            let end = min(albums.count, center + 9)
+            ZStack {
+                ForEach(first..<end, id: \.self) { i in
+                    card(i, size: size)
+                }
+            }.frame(width: geo.size.width, height: geo.size.height)
+            .contentShape(Rectangle()).gesture(drag)
+        }
+        .onAppear { alignPlayback() }
+        .onChange(of: store.currentSong?.albumId) { _ in alignPlayback() }
+        .onChange(of: albums.count) { _ in position = clamp(position); origin = nil }
+        .onDisappear { request = UUID(); AudioPlayer.shared.clearPreload() }
+        .task(id: center) { await warmImages(center) }
+        .task(id: origin == nil ? center : -1) {
+            guard origin == nil else { return }
+            let i = center
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            guard !Task.isCancelled else { return }
+            for delta in [0, 1, -1, 2, -2, 3, -3] {
+                let j = i + delta
+                guard !Task.isCancelled else { return }
+                guard albums.indices.contains(j), let song = store.songsForAlbum(id: albums[j].id).first else { continue }
+                let url = try? await AudioPlayer.shared.address(song.id)
+                if delta == 0, !Task.isCancelled, let url = url, song.id != store.currentSong?.id { AudioPlayer.shared.preload(url: url) }
+            }
+        }
+    }
+    private func card(_ i: Int, size: CGFloat) -> some View {
+        let album = albums[i]
+        let d = CGFloat(i) - position
+        let distance = abs(d)
+        let offset = min(distance, 1) * size * 0.61 + max(0, distance - 1) * size * 0.23
+        return Cover(key: album.coverUrl).frame(width: size, height: size)
+            .overlay(alignment: .bottom) {
+                VStack {
+                    if store.currentSong?.albumId == album.id { Text(store.currentSong?.name ?? album.name).bold() }
+                    else { Text(album.name).bold() }
+                    Text(album.artist).font(.caption)
+                }.lineLimit(1).padding(8).frame(maxWidth: .infinity)
+                .background(LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom))
+                .opacity(Double(max(0, 1 - distance * 2)))
+            }
+            .scaleEffect(1 - 0.08 * min(1, distance))
+            .rotation3DEffect(.degrees(-Double(min(1, distance)) * (d < 0 ? -70 : 70)), axis: (x: 0, y: 1, z: 0), perspective: 0.22)
+            .offset(x: d < 0 ? -offset : offset).zIndex(-Double(distance))
+            .onTapGesture { if i == center { play(i) } else { settle(i) } }
+    }
+    private func alignPlayback() {
+        guard let id = store.currentSong?.albumId, let i = albums.firstIndex(where: { $0.id == id }) else { return }
+        if center != i { position = CGFloat(i) }
+    }
+    private func warmImages(_ i: Int) async {
+        for radius in 0...16 {
+            guard !Task.isCancelled else { return }
+            let keys = Set([i + radius, i - radius].filter { albums.indices.contains($0) }.map { albums[$0].coverUrl })
+            await withTaskGroup(of: Void.self) { group in
+                for key in keys { group.addTask { _ = await Artwork.shared.load(key) } }
+            }
+        }
+    }
+    private func play(_ i: Int) {
+        guard let song = store.songsForAlbum(id: albums[i].id).first else { return }
+        let token = UUID()
+        request = token
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        store.errorText = ""
+        Task { @MainActor in
+            let url = try? await AudioPlayer.shared.address(song.id)
+            guard token == request else { return }
+            guard let url = url else { store.errorText = "暂时无法播放这首歌"; return }
+            AudioPlayer.shared.play(url: url)
+            store.currentSong = song
+        }
     }
 }

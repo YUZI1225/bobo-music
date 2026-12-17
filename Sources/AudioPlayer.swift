@@ -3,70 +3,69 @@ import Combine
 
 final class AudioPlayer: ObservableObject {
     static let shared = AudioPlayer()
-
     private var player: AVPlayer?
-
-    // Silent pre-buffer player — started when a card is focused so playback is instant
-    private var preloadPlayer: AVPlayer?
-    private var preloadedURL: URL?
-
+    private var ready: AVPlayer?
+    private var readyURL: URL?
     @Published var isPlaying = false
+    @MainActor private var urls: [Int: (URL, Date)] = [:]
+    @MainActor private var jobs: [Int: Task<URL?, Error>] = [:]
 
     private init() {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-        try? AVAudioSession.sharedInstance().setActive(true)
     }
 
-    /// Silently buffers `url` so that `play(url:)` on the same URL starts immediately.
-    func preload(url: URL) {
-        guard url != preloadedURL else { return }
-        preloadedURL = url
-        preloadPlayer?.pause()
-        preloadPlayer?.replaceCurrentItem(with: nil)
+    @MainActor func address(_ id: Int) async throws -> URL? {
+        if let (url, date) = urls[id], Date().timeIntervalSince(date) < 300 { return url }
+        if let job = jobs[id] { return try await job.value }
+        let job = Task { try await NeteaseAPI.shared.fetchSongURL(id: id) }
+        jobs[id] = job
+        defer { jobs[id] = nil }
+        let url = try await job.value
+        if let url = url {
+            if urls.count >= 64 { urls.removeAll() }
+            urls[id] = (url, Date())
+        }
+        return url
+    }
+
+    private func makePlayer(_ url: URL) -> AVPlayer {
         let item = AVPlayerItem(url: url)
-        let p = AVPlayer(playerItem: item)
-        p.isMuted = true
-        p.play()          // silent — just fills the buffer
-        preloadPlayer = p
-        // Stop after a few seconds to conserve battery
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self, weak p] in
-            if self?.preloadedURL == url { p?.pause() }
-        }
+        item.preferredForwardBufferDuration = 4
+        return AVPlayer(playerItem: item)
     }
-
+    func preload(url: URL) {
+        guard url != readyURL || ready?.status == .failed else { return }
+        clearPreload()
+        readyURL = url
+        let p = makePlayer(url)
+        ready = p
+        p.preroll(atRate: 1) { _ in }
+    }
+    func clearPreload() {
+        ready?.cancelPendingPrerolls()
+        ready = nil
+        readyURL = nil
+    }
     func play(url: URL) {
-        if url == preloadedURL, let buffered = preloadPlayer {
-            // Hand the already-buffered player to the main slot
-            player?.pause()
-            player?.replaceCurrentItem(with: nil)
-            buffered.isMuted = false
-            buffered.play()
-            player = buffered
-            preloadPlayer = nil
-            preloadedURL = nil
-        } else {
-            let item = AVPlayerItem(url: url)
-            if let p = player {
-                p.replaceCurrentItem(with: item)
-                p.play()
-            } else {
-                let p = AVPlayer(playerItem: item)
-                player = p
-                p.play()
-            }
-        }
+        let next: AVPlayer
+        if readyURL == url, let p = ready, p.status != .failed, p.currentItem?.status != .failed { next = p }
+        else { next = makePlayer(url) }
+        clearPreload()
+        player?.pause()
+        try? AVAudioSession.sharedInstance().setActive(true)
+        player = next
+        next.playImmediately(atRate: 1)
         isPlaying = true
     }
-
     func toggle() {
         guard let p = player else { return }
         if isPlaying { p.pause() } else { p.play() }
         isPlaying.toggle()
     }
-
     func stop() {
+        clearPreload()
         player?.pause()
-        player?.replaceCurrentItem(with: nil)
+        player = nil
         isPlaying = false
     }
 }
