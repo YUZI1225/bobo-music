@@ -62,7 +62,7 @@ struct ContentView: View {
         }
         .foregroundColor(.white)
         .sheet(isPresented: $showLogin) { LoginView().environmentObject(store) }
-        .onAppear(bootstrap)
+        .onAppear(perform: bootstrap)
         .onChange(of: showLogin) { shown in
             if !shown && store.isLoggedIn && store.albums.isEmpty {
                 loadLiked()
