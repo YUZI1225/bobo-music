@@ -12,22 +12,23 @@ final class AudioPlayer: ObservableObject {
     private var urls: [Int: URL] = [:]
     private var stamps: [Int: Date] = [:]
     private var inflight: [Int: Task<URL?, Never>] = [:]
-
     var onTrackEnded: (() -> Void)?
 
     private init() {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
     }
 
-    // MARK: - 播放地址缓存（同一首歌一小时内直接命中，不再等网络）
+    // MARK: - 播放地址缓存（同一首歌一小时内直接命中）
 
     func address(for id: Int) async -> URL? {
-        if let hit = urls[id], Date().timeIntervalSince(stamps[id] ?? .distantPast) < 3600 {
+        if let hit = urls[id],
+           Date().timeIntervalSince(stamps[id] ?? .distantPast) < 3600 {
             return hit
         }
         if let job = inflight[id] { return await job.value }
         let job = Task<URL?, Never> {
-            guard let url = try? await NeteaseAPI.shared.fetchSongURL(id: id) else { return nil }
+            guard let url = try? await NeteaseAPI.shared.fetchSongURL(id: id)
+            else { return nil }
             self.remember(id: id, url: url)
             return url
         }
@@ -55,9 +56,11 @@ final class AudioPlayer: ObservableObject {
     // MARK: - 播放控制
 
     func play(url: URL) {
-        let target = AVPlayer(playerItem: AVPlayerItem(url: url))
+        try? AVAudioSession.sharedInstance().setActive(true)
+        let item   = AVPlayerItem(url: url)
+        let target = AVPlayer(playerItem: item)
         player = target
-        attachEndObserver(to: target.currentItem)
+        attachEndObserver(to: item)
         target.play()
         isPlaying = true
     }
@@ -68,6 +71,7 @@ final class AudioPlayer: ObservableObject {
     }
 
     func resume() {
+        try? AVAudioSession.sharedInstance().setActive(true)
         player?.play()
         isPlaying = true
     }
@@ -81,16 +85,18 @@ final class AudioPlayer: ObservableObject {
         player = nil
         clearEndObserver()
         isPlaying = false
+        try? AVAudioSession.sharedInstance().setActive(
+            false, options: .notifyOthersOnDeactivation)
     }
 
     // MARK: - 自动连播
 
-    private func attachEndObserver(to item: AVPlayerItem?) {
+    private func attachEndObserver(to item: AVPlayerItem) {
         clearEndObserver()
         endToken = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.didPlayToEndTimeNotification,
-            object: item,
-            queue: .main
+            object:  item,
+            queue:   .main
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.isPlaying = false

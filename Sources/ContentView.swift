@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject var store: AppStore
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showLogin = false
 
     var body: some View {
@@ -70,6 +71,12 @@ struct ContentView: View {
         }
         .onChange(of: store.currentSong?.id) { _ in
             preloadNext()
+        }
+        .onChange(of: scenePhase) { phase in
+            // 退到后台时停止播放，释放音频 session
+            if phase == .background {
+                AudioPlayer.shared.stop()
+            }
         }
     }
 

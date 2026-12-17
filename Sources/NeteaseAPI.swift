@@ -176,14 +176,20 @@ final class NeteaseAPI {
         }
     }
 
+    // MARK: - 获取播放地址（320k → 192k → 128k → 任意码率降级）
+
     func fetchSongURL(id: Int) async throws -> URL? {
-        let res = try await post(path: "/song/enhance/player/url",
-                                 body: ["ids": [id], "br": 320000])
-        guard
-            let data   = res["data"] as? [[String: Any]],
-            let urlStr = data.first?["url"] as? String, !urlStr.isEmpty,
-            let url    = URL(string: urlStr)
-        else { return nil }
-        return url
+        for br in [320000, 192000, 128000, 0] {
+            let res = try await post(path: "/song/enhance/player/url",
+                                     body: ["ids": [id], "br": br])
+            guard
+                let data   = res["data"] as? [[String: Any]],
+                let entry  = data.first,
+                let urlStr = entry["url"] as? String, !urlStr.isEmpty,
+                let url    = URL(string: urlStr)
+            else { continue }
+            return url
+        }
+        return nil
     }
 }
