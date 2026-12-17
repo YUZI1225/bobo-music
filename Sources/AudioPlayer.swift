@@ -41,8 +41,8 @@ final class AudioPlayer: ObservableObject {
         urls[id] = url
         stamps[id] = Date()
         if urls.count > 400 {
-            urls.removeAll(keepCapacity: true)
-            stamps.removeAll(keepCapacity: true)
+            urls.removeAll(keepingCapacity: true)
+            stamps.removeAll(keepingCapacity: true)
         }
     }
 
