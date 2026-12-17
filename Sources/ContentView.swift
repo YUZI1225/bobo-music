@@ -19,16 +19,16 @@ struct ContentView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 7)
 
-            if store.albums.isEmpty {
+            if store.songs.isEmpty {
                 VStack(spacing: 14) {
                     Image(systemName: "music.note.list").font(.largeTitle)
                     Text(store.isLoading
                          ? "正在加载…"
-                         : (store.isLoggedIn ? "喜欢的音乐里还没有专辑" : "点右上角登录网易云音乐"))
+                         : (store.isLoggedIn ? "喜欢的音乐里还没有歌曲" : "点右上角登录网易云音乐"))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                AlbumCarouselView(albums: store.albums)
+                AlbumCarouselView(songs: store.songs)
                     .id(store.uid)
             }
 
@@ -64,7 +64,7 @@ struct ContentView: View {
         .sheet(isPresented: $showLogin) { LoginView().environmentObject(store) }
         .onAppear(perform: bootstrap)
         .onChange(of: showLogin) { shown in
-            if !shown && store.isLoggedIn && store.albums.isEmpty {
+            if !shown && store.isLoggedIn && store.songs.isEmpty {
                 loadLiked()
             }
         }
@@ -78,7 +78,7 @@ struct ContentView: View {
         store.uid = NeteaseAPI.shared.savedUID ?? 0
         store.username = UserDefaults.standard.string(forKey: "netease_name") ?? ""
         AudioPlayer.shared.onTrackEnded = { store.playNext() }
-        if store.isLoggedIn && store.albums.isEmpty {
+        if store.isLoggedIn && store.songs.isEmpty {
             loadLiked()
         }
     }
@@ -93,14 +93,8 @@ struct ContentView: View {
             do {
                 let songs = try await NeteaseAPI.shared.fetchLikedSongs(uid: uid)
                 guard store.uid == uid, store.isLoggedIn else { return }
-                var seen = Set<Int>()
-                var list: [NeteaseAlbum] = []
-                for s in songs where s.albumId != 0 && seen.insert(s.albumId).inserted {
-                    list.append(NeteaseAlbum(id: s.albumId, name: s.albumName,
-                                            coverUrl: s.albumCoverUrl, artist: s.artist))
-                }
+                // 每首红心歌曲都保留为封面墙中的独立卡片。
                 store.songs = songs
-                store.albums = list
             } catch {
                 store.errorText = "加载失败：\(error.localizedDescription)"
             }

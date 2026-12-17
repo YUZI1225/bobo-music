@@ -53,7 +53,7 @@ struct Cover: View {
 // MARK: - Coverflow 封面墙
 
 struct AlbumCarouselView: View {
-    let albums: [NeteaseAlbum]
+    let songs: [NeteaseSong]
     @EnvironmentObject private var store: AppStore
 
     @State private var pos:          CGFloat = 0   // 分数索引
@@ -68,7 +68,7 @@ struct AlbumCarouselView: View {
     private let spacing:      CGFloat = 88    // 相邻卡片 X 间距
     private let anglePerUnit: Double  = 54    // 每单位 Y 旋转角度（度）
     private let maxAngle:     Double  = 66    // 最大旋转角度
-    private let ptPerUnit:    CGFloat = 68    // 拖动像素 / 一个专辑步
+    private let ptPerUnit:    CGFloat = 68    // 拖动像素 / 一首歌曲步
 
     // 轴心归一化 Y（以主封面中心为旋转轴）
     private var pivotY: CGFloat {
@@ -76,7 +76,7 @@ struct AlbumCarouselView: View {
     }
 
     var body: some View {
-        if albums.isEmpty {
+        if songs.isEmpty {
             Color.clear
         } else {
             GeometryReader { geo in
@@ -91,9 +91,9 @@ struct AlbumCarouselView: View {
             }
             .clipped()
             .onAppear { syncPos() }
-            .onChange(of: store.currentSong?.albumId) { newId in
+            .onChange(of: store.currentSong?.id) { newId in
                 guard let newId,
-                      let idx = albums.firstIndex(where: { $0.id == newId }),
+                      let idx = songs.firstIndex(where: { $0.id == newId }),
                       idx != center else { return }
                 animateTo(idx)
             }
@@ -102,7 +102,7 @@ struct AlbumCarouselView: View {
 
     private var visibleRange: ClosedRange<Int> {
         let lo = max(0, center - 5)
-        let hi = min(albums.count - 1, center + 5)
+        let hi = min(songs.count - 1, center + 5)
         return lo...max(lo, hi)
     }
 
@@ -123,7 +123,7 @@ struct AlbumCarouselView: View {
 
         ZStack(alignment: .top) {
             // ── 主封面 ──
-            Cover(key: albums[i].coverUrl)
+            Cover(key: songs[i].albumCoverUrl)
                 .frame(width: cardSize, height: cardSize)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay {
@@ -136,7 +136,7 @@ struct AlbumCarouselView: View {
                         y:      isNear ?  8 : 3)
 
             // ── 倒影 ──
-            Cover(key: albums[i].coverUrl)
+            Cover(key: songs[i].albumCoverUrl)
                 .frame(width: cardSize, height: cardSize)
                 .scaleEffect(y: -1)                 // 垂直镜像
                 .frame(height: reflectH, alignment: .top)
@@ -167,13 +167,8 @@ struct AlbumCarouselView: View {
         .zIndex(Double(100) - af * 10)
         .contentShape(Rectangle().size(CGSize(width: cardSize, height: cardSize)))
         .onTapGesture {
-            if isNear {
-                if let song = store.songsForAlbum(id: albums[i].id).first {
-                    store.play(song)
-                }
-            } else {
-                animateTo(i)
-            }
+            animateTo(i)
+            store.play(songs[i])
         }
     }
 
@@ -187,7 +182,7 @@ struct AlbumCarouselView: View {
                     dragStartPos = pos
                 }
                 let raw    = dragStartPos - v.translation.width / ptPerUnit
-                let newPos = max(0, min(CGFloat(albums.count - 1), raw))
+                let newPos = max(0, min(CGFloat(songs.count - 1), raw))
                 let newCenter = Int(newPos.rounded())
                 if newCenter != center {
                     center = newCenter
@@ -199,7 +194,7 @@ struct AlbumCarouselView: View {
                 isDragging = false
                 let velocity = -v.velocity.width / (ptPerUnit * 2.5)
                 let raw      = pos + velocity
-                let snapped  = min(max(Int(raw.rounded()), 0), albums.count - 1)
+                let snapped  = min(max(Int(raw.rounded()), 0), songs.count - 1)
                 withAnimation(.spring(response: 0.4, dampingFraction: 0.82)) {
                     pos    = CGFloat(snapped)
                     center = snapped
@@ -221,7 +216,7 @@ struct AlbumCarouselView: View {
     private func syncPos() {
         let idx: Int
         if let cur = store.currentSong,
-           let i = albums.firstIndex(where: { $0.id == cur.albumId }) {
+           let i = songs.firstIndex(where: { $0.id == cur.id }) {
             idx = i
         } else {
             idx = 0
@@ -232,15 +227,13 @@ struct AlbumCarouselView: View {
     }
 
     private func prefetch(around i: Int) {
-        guard albums.indices.contains(i) else { return }
+        guard songs.indices.contains(i) else { return }
         let lo = max(0, i - 5)
-        let hi = min(albums.count - 1, i + 5)
-        CoverCache.shared.warm((lo...hi).map { albums[$0].coverUrl })
-        var ids: [Int] = []
-        for idx in [i - 1, i, i + 1] where albums.indices.contains(idx) {
-            ids.append(contentsOf: store.songsForAlbum(id: albums[idx].id)
-                .prefix(3).map(\.id))
-        }
+        let hi = min(songs.count - 1, i + 5)
+        CoverCache.shared.warm((lo...hi).map { songs[$0].albumCoverUrl })
+        let ids = [i - 1, i, i + 1]
+            .filter { songs.indices.contains($0) }
+            .map { songs[$0].id }
         Task { await AudioPlayer.shared.warmAddress(ids) }
     }
 }
